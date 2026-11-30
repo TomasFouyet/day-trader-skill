@@ -18,7 +18,9 @@ The strategy (STRATEGY below; the validation is in README section 13):
      while a trade on that symbol is still open.
   3. Entry at the market right after that bar closes. Stop at the other edge of the box.
   4. At 1.7R, 70% of the position is sold (an OCO order: that limit or the stop). The other 30% has its own
-     stop at the box edge, moved to the entry price (breakeven) once the 70% is out. It has no target.
+     stop at the box edge, moved to the entry price (breakeven) once the 70% is out, and from then on each day
+     to the previous session's box edge (its low for a long, its high for a short) when that is closer to the
+     price (STRATEGY["trail_prev_box"]; a rule added by hand, not in the backtest). It has no target.
   5. A trade still open 20 trading days after the entry is closed at the market (after 15:30).
 
 Run it every 5 minutes on trading days from 09:55 to 16:05 New York (the workflow caja-diaria.yml, started by
@@ -52,6 +54,7 @@ STRATEGY = {
     "partial_r": 1.7, "partial_frac": 0.7,
     "max_days": 20,                   # trading days a trade may stay open
     "grace_minutes": 10,              # a signal older than this at the pass is skipped for the day
+    "trail_prev_box": True,           # after the 70%, the rest's stop follows the previous session's box edge
     "feed": "iex",
 }
 
@@ -313,12 +316,27 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
     partial_done = (tp is not None and _filled(tp)) or (bought > 0 and held < bought and not tp_open and not leg_out)
     runner = [o for o in open_orders if (o.get("client_order_id") or "").startswith(cid(sym, day, "run"))]
     if partial_done:
-        for o in runner:
+        # the rest's stop: the entry (breakeven), or the previous session's box edge once that is better and the
+        # price is still on the right side of it (STRATEGY["trail_prev_box"]); only ever closer to the price
+        target, tag, why = fill, "run-be", "parcial cobrado: stop del resto a la entrada"
+        lvl = trail_level(bars, now_et.date(), direction) if STRATEGY.get("trail_prev_box") else None
+        last = bars[-1]["c"] if bars else None
+        if lvl is not None and last is not None and (lvl - fill) * direction > 0.005 and (last - lvl) * direction > 0:
+            target, tag = lvl, "run-t" + now_et.strftime("%Y%m%d")
+            why = "stop del resto al %s de la caja anterior" % ("minimo" if direction > 0 else "maximo")
+        exit_side = "sell" if direction > 0 else "buy"
+        guards = [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith("protect-")
+                  and o.get("type") == "stop" and o.get("side") == exit_side]
+        for o in runner + guards:
             cur = float(o.get("stop_price") or 0)
-            if (fill - cur) * direction > 0.005:          # only closer to the price, never back
-                events.append((sym, "parcial cobrado: stop del resto a la entrada %.2f" % fill))
+            if (target - cur) * direction > 0.005:        # only closer to the price, never back
+                events.append((sym, ("%s %.2f" % (why, target)) if tag == "run-be" else
+                               ("%s: %.2f -> %.2f" % (why, cur, target))))
                 if not dry_run:
-                    acct.replace(o["id"], {"stop_price": "%.2f" % fill, "client_order_id": cid(sym, day, "run-be")})
+                    body = {"stop_price": "%.2f" % target}
+                    if o in runner:
+                        body["client_order_id"] = cid(sym, day, tag)
+                    acct.replace(o["id"], body)
         if not runner:
             events.append((sym, "parcial cobrado y el resto sin stop: se pone en %.2f" % fill))
             if not dry_run:
@@ -378,6 +396,23 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
             acct.submit(oco)
             if p["runner_qty"] > 0:
                 acct.submit(run_body)
+
+
+def prev_session(day):
+    """The trading day before `day`."""
+    d = day - datetime.timedelta(days=1)
+    while not scan.trading_day(d)[0]:
+        d -= datetime.timedelta(days=1)
+    return d
+
+
+def trail_level(bars, today, direction):
+    """Where the rest's stop trails to: the previous session's box edge on the far side (its low for a long, its
+    high for a short), or None without that box."""
+    box = box_of(bars, prev_session(today))
+    if box is None:
+        return None
+    return round(box[1] if direction > 0 else box[0], 2)
 
 
 def stop_of(state, entry, bars, day):
@@ -620,7 +655,7 @@ def fetch_bars(now_utc, http=None):
     md = scan._marketdata()
     if md is None or not md.enabled():
         raise paper.PaperError("set ALPACA_API_KEY_ID and ALPACA_API_SECRET_KEY for the market data")
-    day = scan.to_eastern(now_utc).date()
+    day = prev_session(scan.to_eastern(now_utc).date())    # the previous session too: its box trails the stops
     start = scan.eastern_to_utc(datetime.datetime.combine(day, datetime.time(8, 30)))
     raw = md.multi_bars(symbols(), "5Min", md._iso(start), md._iso(now_utc), STRATEGY["feed"], http=http)
     return {s: ny_bars(raw.get(s)) for s in symbols()}
@@ -846,6 +881,8 @@ def exit_name(kind):
     kind = kind or ""
     if kind.startswith("man"):
         return "\u270b cierre manual"
+    if kind.startswith("run-t"):
+        return "\U0001F4C8 stop en la caja anterior"
     if kind.startswith("run-m"):
         return "\U0001F6D1 stop movido a mano"
     return EXIT_ES.get(kind, "salida")

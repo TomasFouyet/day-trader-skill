@@ -729,3 +729,39 @@ class ExtraShares(Base):
         self.fake.orders["p"]["status"] = "new"
         orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, "10:40"), [], False, {}, [])
         self.assertFalse([b for b in self.fake.posts() if "-run-x" in b["client_order_id"]])
+
+
+class TrailPrevBox(Base):
+    """After the 70%, the rest's stop follows the previous session's box edge, only closer to the price."""
+    PREV = datetime.date(2026, 11, 17)
+
+    def setUp(self):
+        Base.setUp(self)
+        day = "20261116"
+        self.fake.orders.update({
+            "e": {"id": "e", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-in" % day, "status": "filled",
+                  "side": "buy", "type": "limit", "filled_avg_price": "100.00", "filled_qty": "10", "qty": "10"},
+            "t": {"id": "t", "n": 2, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-tp" % day, "status": "filled",
+                  "side": "sell", "type": "limit", "qty": "7", "filled_qty": "7"},
+            "r": {"id": "r", "n": 3, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-run-be" % day, "status": "new",
+                  "side": "sell", "type": "stop", "stop_price": "100.00", "qty": "3"}})
+        self.fake.positions["QQQ"] = {"symbol": "QQQ", "qty": "3", "side": "long"}
+
+    def bars_with_prev_box(self, low, last):
+        prev = bars(self.PREV, {"09:00": (104, 106, low, 105)}, until="15:55", base=105)
+        today = bars(DAY, {}, until="10:30", base=last)
+        return prev + today
+
+    def test_moves_up_to_the_previous_box_low(self):
+        orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, "10:31"), [], False, {},
+                   self.bars_with_prev_box(103.0, 108.0))
+        patch = [(p_, b) for m, p_, b in self.fake.calls if m == "PATCH"]
+        self.assertEqual(patch[0][1]["stop_price"], "103.00")
+        self.assertEqual(patch[0][1]["client_order_id"], "orb-QQQ-20261116-run-t20261118")
+
+    def test_never_below_breakeven_nor_above_the_price(self):
+        orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, "10:31"), [], False, {},
+                   self.bars_with_prev_box(99.0, 108.0))           # the previous low is under the entry
+        orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, "10:31"), [], False, {},
+                   self.bars_with_prev_box(103.0, 102.0))          # the price is already under it
+        self.assertFalse([1 for m, p_, b in self.fake.calls if m == "PATCH"])

@@ -178,6 +178,7 @@ function exitKind(k) {
   if (EXIT_KIND[k]) return EXIT_KIND[k];
   if (/^man/.test(k)) return "cierre manual";
   if (/^run-m/.test(k)) return "stop movido a mano";
+  if (/^run-t/.test(k)) return "stop en la caja anterior";
   return k === "close" ? "cierre" : k || "salida";
 }
 const tv = { chart: null, series: null, lines: [], pick: null, shown: null, history: null, loading: null };
