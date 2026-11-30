@@ -69,6 +69,9 @@ DIV_WINDOW = 24             # bars (2 hours) before the signal in which a diverg
 
 VERSIONS = [
     ("Nuestra regla (09:00, cierre, 70% a 1,7R, resto 20 dias)", dict(OURS)),
+    ("Nuestra regla, stop del resto en el borde de la caja anterior", dict(OURS, trail="box")),
+    ("Nuestra regla, stop del resto en el extremo de la sesion anterior", dict(OURS, trail="day")),
+    ("Caja 08:30 con nuestra regla, stop del resto en la caja anterior", dict(OURS, box_start="08:30", trail="box")),
     ("Zcoin: 08:30, retesteo hasta 12:00, 50% a 1R, resto al cierre 16:00", dict(ZC)),
     ("Zcoin, el resto a 2R (o al cierre 16:00)", dict(ZC, rest="2r")),
     ("Zcoin, el resto hasta 20 dias", dict(ZC, rest="hold", hold=20)),
@@ -172,6 +175,9 @@ def hourly_divergences(bars):
 class Context(object):
     """One symbol's bars with what every version needs, computed once."""
 
+    def trail_level(self, day, d, kind):
+        return _trail_level(self, day, d, kind)
+
     def __init__(self, bars):
         self.bars = bars
         self.days = orb.by_day(bars)
@@ -180,6 +186,18 @@ class Context(object):
         self.bear5, self.bull5 = divergences([b["h"] for b in bars], [b["l"] for b in bars], rs)
         self.bear60, self.bull60 = hourly_divergences(bars)
         self.div_keys = {"bear": sorted(self.bear5), "bull": sorted(self.bull5)}
+        # for the trailing stop: each day's previous session, its 09:00-10:00 box and its regular-session range
+        self.prev, self.box09, self.rth = {}, {}, {}
+        last = None
+        for d, idx in self.days:
+            box = [bars[i] for i in idx if datetime.time(9, 0) <= bars[i]["t"].time() < datetime.time(10, 0)]
+            rth = [bars[i] for i in idx if datetime.time(9, 30) <= bars[i]["t"].time() < datetime.time(16, 0)]
+            if len(box) >= 6:
+                self.box09[d] = (max(b["h"] for b in box), min(b["l"] for b in box))
+            if rth:
+                self.rth[d] = (max(b["h"] for b in rth), min(b["l"] for b in rth))
+                self.prev[d] = last
+                last = d
         self.atr = {}
         trs, prev = [], None
         for d, idx in self.days:
@@ -190,6 +208,15 @@ class Context(object):
             h, l, c = max(b["h"] for b in rth), min(b["l"] for b in rth), rth[-1]["c"]
             trs.append(max(h - l, abs(h - prev), abs(l - prev)) if prev is not None else h - l)
             prev = c
+
+
+def _trail_level(self, day, d, kind):
+    """The previous session's far edge: its box ("box") or its regular-session range ("day")."""
+    prev = self.prev.get(day)
+    src = (self.box09 if kind == "box" else self.rth).get(prev)
+    if not src:
+        return None
+    return src[1] if d > 0 else src[0]
 
 
 def walk(ctx, j0, d, entry, stop, ref, cfg, end):
@@ -208,13 +235,22 @@ def walk(ctx, j0, d, entry, stop, ref, cfg, end):
     took, d5, d60 = False, False, False
     div5, div60 = (ctx.bear5, ctx.bear60) if d > 0 else (ctx.bull5, ctx.bull60)
     eod = cfg["rest"] in ("eod", "2r")
+    trailed = None
     for j in range(j0 + 1, end + 1):
         b = bars[j]
         o, fav, adv = b["o"], (b["h"] if d > 0 else b["l"]), (b["l"] if d > 0 else b["h"])
+        if took and cfg.get("trail"):
+            day = b["t"].date()
+            if day != trailed and b["t"].time() >= datetime.time(9, 55):
+                trailed = day                              # once a day, at the bot's first pass (09:55)
+                lvl = ctx.trail_level(day, d, cfg["trail"])
+                if lvl is not None and (lvl - st) * d > 0 and (o - lvl) * d > 0:
+                    st = lvl
+        out_why = "stop" if not took else ("parcial+breakeven" if st == entry else "parcial+stop subido")
         if not past(o, st) or o == st:
-            return got + left * rr(o), ("stop" if not took else "parcial+breakeven"), j
+            return got + left * rr(o), out_why, j
         if not past(adv, st) or adv == st:
-            return got + left * rr(st), ("stop" if not took else "parcial+breakeven"), j
+            return got + left * rr(st), out_why, j
         if not took:
             px = o if past(o, p1) else (p1 if past(fav, p1) else None)
             if px is not None:

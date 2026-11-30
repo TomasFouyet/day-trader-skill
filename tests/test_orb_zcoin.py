@@ -106,3 +106,29 @@ class SecondVideo(unittest.TestCase):
         self.assertAlmostEqual(t[1], 0.5 * 1 + 0.25 * 2.5 + 0.25 * 5, places=6)
         self.assertEqual(t[3], "objetivos")
         self.assertEqual(t[4], 1.0)
+
+
+class Trail(unittest.TestCase):
+    def test_the_rest_follows_the_previous_box(self):
+        d1, d2 = datetime.date(2026, 11, 17), datetime.date(2026, 11, 18)
+
+        def day(dd, moves, base):
+            out, t = [], datetime.datetime.combine(dd, datetime.time(8, 0))
+            while t.time() <= datetime.time(15, 55):
+                o, h, l, c = moves.get(t.strftime("%H:%M"), (base, base + 0.1, base - 0.1, base))
+                out.append({"t": t, "o": o, "h": h, "l": l, "c": c})
+                t += datetime.timedelta(minutes=5)
+            return out
+        # day 1: box 99-101, long at 101.6 (risk 2.6), 70% at 1.7R = 106.02 the same day
+        b1 = day(d1, {"09:00": (100, 101, 99, 100), "10:10": (100.5, 101.8, 100.5, 101.6),
+                      "11:00": (102, 106.5, 102, 106.3)}, 100)
+        for b in b1:
+            if b["t"].time() > datetime.time(11, 0):
+                b.update(o=106, h=106.2, l=105.8, c=106)
+        # day 2: its box low 104.5 (the trail level for day 3 only); the price falls to 103 at 12:00
+        b2 = day(d2, {"09:00": (106, 107, 104.5, 106), "12:00": (105, 105, 102.9, 103)}, 106)
+        ctx = zc.Context(b1 + b2)
+        base = zc.run_symbol(ctx, dict(zc.OURS, box_start="09:00"))[0][1]
+        trail = zc.run_symbol(ctx, dict(zc.OURS, box_start="09:00", trail="box"))[0][1]
+        # on day 2 the previous box (day 1: low 99) is under the entry: the rest stays at breakeven either way
+        self.assertAlmostEqual(base, trail)
