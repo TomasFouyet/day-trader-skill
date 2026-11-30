@@ -325,7 +325,8 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
             target, tag = lvl, "run-t" + now_et.strftime("%Y%m%d")
             why = "stop del resto al %s de la caja anterior" % ("minimo" if direction > 0 else "maximo")
         exit_side = "sell" if direction > 0 else "buy"
-        guards = [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith("protect-")
+        # stops on the same shares that are not the bot's (the swing tool's protection, a hand stop) follow too
+        guards = [o for o in acct.orders("open", sym, 100) if not (o.get("client_order_id") or "").startswith("orb-")
                   and o.get("type") == "stop" and o.get("side") == exit_side]
         for o in runner + guards:
             cur = float(o.get("stop_price") or 0)
@@ -334,8 +335,9 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
                                ("%s: %.2f -> %.2f" % (why, cur, target))))
                 if not dry_run:
                     body = {"stop_price": "%.2f" % target}
-                    if o in runner:
-                        body["client_order_id"] = cid(sym, day, tag)
+                    # a replaced order needs a new id: keep it recognisable (Alpaca would give it a random one)
+                    body["client_order_id"] = cid(sym, day, tag) if o in runner else \
+                        "protect-%s-%s" % (sym, now_et.strftime("%Y%m%d%H%M"))
                     acct.replace(o["id"], body)
         if not runner:
             events.append((sym, "parcial cobrado y el resto sin stop: se pone en %.2f" % fill))
@@ -1100,7 +1102,10 @@ def book(acct, prices=None):
         risk = abs(px - stop0) if stop0 else None
         mine = [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith(cid(sym, tday, ""))]
         stops = []
-        for o in mine:
+        exit_side = "sell" if d > 0 else "buy"
+        others = [o for o in acct.orders("open", sym, 100) if not (o.get("client_order_id") or "").startswith("orb-")
+                  and o.get("type") == "stop" and o.get("side") == exit_side]
+        for o in mine + others:
             if o.get("order_class") == "oco":
                 for leg in o.get("legs") or []:
                     if leg.get("type") == "stop" and _f(leg.get("stop_price")):
