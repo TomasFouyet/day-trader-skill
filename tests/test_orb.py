@@ -377,6 +377,20 @@ class Validate(unittest.TestCase):
         self.assertEqual((p["box_end"], p["partial_r"], p["partial_frac"], p["hold_days"]), ("10:00", 1.7, 0.7, 20))
         self.assertIsNone(optimize.params(("10:00", "both", "none", "12:55", 1.7, 1.0, 0))["partial_r"])
 
+    def test_second_grid(self):
+        try:
+            optimize.use_grid("v2")
+            p = optimize.params(optimize.CURRENT)
+            self.assertEqual((p["box_start"], p["entry"], p["partial_r"], p["target_r"], p["hold_days"]),
+                             ("09:00", "cap", 1.7, 1.7, 20))         # no target for the rest: breakeven, as today
+            p = optimize.params(("08:30", "10:00", "12:55", 1.7, 0.7, 4.0, 20))
+            self.assertEqual((p["box_start"], p["min_box_bars"], p["target_r"]), ("08:30", 9, 4.0))
+            self.assertFalse(optimize.valid(("09:00", "10:00", "12:55", 1.7, 1.0, 4.0, 20)))
+            self.assertIn("resto a 4R", optimize.label(("08:30", "10:00", "12:55", 1.7, 0.7, 4.0, 20)))
+        finally:
+            optimize.FULL, optimize.DIMS = optimize.FULL_V1, optimize.DIMS_V1
+            optimize.ORDERED, optimize.CURRENT, optimize.ENTRY = optimize.ORDERED_V1, optimize.CURRENT_V1, "close"
+
     def test_overfitting_measures_tell_luck_from_edge(self):
         rng = random.Random(4)
         months, per = 60, 20

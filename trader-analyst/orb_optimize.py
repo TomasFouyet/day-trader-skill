@@ -21,6 +21,9 @@ of it is luck. Every method below answers that question from a different side:
 5. Stability: the Sharpe of each pick's neighbours (one step away in one parameter) and two maps of the
    exit parameters. A real edge sits on a plateau; luck sits on a lonely peak.
 6. Deflated Sharpe of the picks.
+7. The last 12 months kept out of the choice: choose on the years before, look at those months only.
+--grid v2 searches what the first grid did not: the box from 08:30, a target for the rest, and the bot's real
+capped entry for every version.
 
 Prints a report and one line "@@ORBOPT@@ {...}". Aggregates only. Research, never orders.
 """
@@ -69,22 +72,98 @@ ORDERED = ("box", "partial_r", "partial_f", "hold")       # neighbours: one step
 CURRENT = ("10:00", "both", "none", "12:55", 1.7, 0.7, 20)
 
 
+# A second grid (--grid v2): what the first did not try. The box from 08:30 (the 08:30 macro data inside it), a
+# target for the rest besides breakeven, and the bot's real entry (a limit at the close + 0.15R that may wait
+# until 13:00) instead of the close, so every number is what the live bot could get. Sides and the EMA filter
+# stay as the first grid chose them (both, none).
+FULL_V2 = {
+    "start": ("08:30", "09:00"),
+    "box": ("10:00", "10:30"),
+    "last": ("11:55", "12:55", "15:55"),
+    "partial_r": (1.0, 1.5, 1.7, 2.0, 2.5),
+    "partial_f": (0.5, 0.7, 0.85, 1.0),
+    "runner": (0, 4.0, 8.0),               # the rest's target in R (0 = none: breakeven and the day limit)
+    "hold": (0, 10, 20, 40),
+}
+DIMS_V2 = ("start", "box", "last", "partial_r", "partial_f", "runner", "hold")
+ORDERED_V2 = ("start", "box", "last", "partial_r", "partial_f", "runner", "hold")
+CURRENT_V2 = ("09:00", "10:00", "12:55", 1.7, 0.7, 0, 20)
+ENTRY = "close"
+FULL_V1, DIMS_V1, ORDERED_V1, CURRENT_V1 = FULL, DIMS, ORDERED, CURRENT
+
+
+def use_grid(name):
+    """Switch the module to a grid (before the worker processes fork)."""
+    global FULL, DIMS, ORDERED, CURRENT, ENTRY
+    if name == "v2":
+        FULL, DIMS, ORDERED, CURRENT, ENTRY = FULL_V2, DIMS_V2, ORDERED_V2, CURRENT_V2, "cap"
+
+
+def valid(cfg):
+    """A rest's target means nothing when everything goes at the first target."""
+    c = dict(zip(DIMS, cfg))
+    return not (c.get("runner") and c["partial_f"] >= 1)
+
+
 def label(cfg):
-    b, s, f, last, pr, pf, hold = cfg
-    out = ("todo a %gR" % pr) if pf >= 1 else ("%d%% a %gR + resto en breakeven" % (round(pf * 100), pr))
-    return "caja 09:00-%s, %s, %s, %s, %s, %s" % (
-        b, validate.SIDE_ES[s], "filtro" if f == "trend" else "sin filtro",
-        "hasta 13:00" if last == "12:55" else "todo el dia", out, "cierre 16:00" if not hold else "hasta %d dias" % hold)
+    c = dict(zip(DIMS, cfg))
+    pr, pf, hold = c["partial_r"], c["partial_f"], c["hold"]
+    if pf >= 1:
+        out = "todo a %gR" % pr
+    elif c.get("runner"):
+        out = "%d%% a %gR + resto a %gR o breakeven" % (round(pf * 100), pr, c["runner"])
+    else:
+        out = "%d%% a %gR + resto en breakeven" % (round(pf * 100), pr)
+    sides = c.get("side", "both")
+    filt = c.get("filter", "none")
+    last = {"11:55": "hasta 12:00", "12:55": "hasta 13:00"}.get(c["last"], "todo el dia")
+    return "caja %s-%s, %s, %s, %s, %s, %s" % (
+        c.get("start", "09:00"), c["box"], validate.SIDE_ES[sides], "filtro" if filt == "trend" else "sin filtro",
+        last, out, "cierre 16:00" if not hold else "hasta %d dias" % hold)
 
 
 def params(cfg):
-    b, s, f, last, pr, pf, hold = cfg
-    nb = (orb._minutes(b) - orb._minutes("09:00")) // 5
-    p = {"box_start": "09:00", "box_end": b, "sides": s, "filter": f, "last_entry": last, "hold_days": hold,
-         "min_box_bars": max(2, nb // 2), "entry": "close", "overlap": False, "target_r": pr, "partial_r": None}
+    c = dict(zip(DIMS, cfg))
+    start = c.get("start", "09:00")
+    pr, pf = c["partial_r"], c["partial_f"]
+    nb = (orb._minutes(c["box"]) - orb._minutes(start)) // 5
+    p = {"box_start": start, "box_end": c["box"], "sides": c.get("side", "both"), "filter": c.get("filter", "none"),
+         "last_entry": c["last"], "hold_days": c["hold"], "min_box_bars": max(2, nb // 2), "entry": ENTRY,
+         "overlap": False, "target_r": pr, "partial_r": None}
     if pf < 1:
         p.update(partial_r=pr, partial_frac=pf)
+        if c.get("runner"):
+            p["target_r"] = c["runner"]                # the rest goes there, or to breakeven
     return p
+
+
+def holdout(rows, dailies, counts, cfgs, near, eligible, calendar, months_out=12):
+    """The last months_out months are kept out of the choice: choose on the months before (best Sharpe and best
+    plateau), then look at the chosen ones and the version in use on the kept months only."""
+    cut = calendar[max(0, len(calendar) - months_out * 21)]
+    k_cut = calendar.index(cut)
+    sr_in = []
+    for k in range(len(cfgs)):
+        x = list(dailies[k])[:k_cut]
+        sr_in.append(perf.sharpe(x) if eligible[k] and len(x) > 2 else -1e9)
+    picks = {"mejor Sharpe": argmax(sr_in, eligible), "mejor meseta": argmax(plateau(sr_in, near, eligible), eligible)}
+    if CURRENT in cfgs:
+        picks["la de hoy"] = cfgs.index(CURRENT)
+    def shp(x):
+        return perf.sharpe(x) * math.sqrt(252) if len(x) > 2 else 0.0
+    out = {}
+    for name, k in picks.items():
+        if k is None:
+            continue
+        x = list(dailies[k])
+        n_in, n_out = sum(counts[k][:k_cut]), sum(counts[k][k_cut:])
+        out[name] = {"label": label(cfgs[k]), "from": cut,
+                     "in": {"n": n_in, "r": sum(x[:k_cut]) / n_in if n_in else 0.0,
+                            "sharpe": shp(x[:k_cut])},
+                     "out": {"n": n_out, "r": sum(x[k_cut:]) / n_out if n_out else 0.0,
+                             "sharpe": shp(x[k_cut:]), "total": sum(x[k_cut:]),
+                             "dd": validate.max_dd(x[k_cut:])}}
+    return out
 
 
 DATA, CAL = {}, {}          # filled before the worker processes fork
@@ -302,9 +381,12 @@ def main(argv=None):
     ap.add_argument("--boots", type=int, default=1000, help="bootstrap draws of the Reality Check")
     ap.add_argument("--workers", type=int, default=0, help="processes (0 = one per CPU)")
     ap.add_argument("--small", action="store_true", help="a 16 version grid (tests)")
+    ap.add_argument("--grid", choices=("v1", "v2"), default="v1",
+                    help="v1: the first grid; v2: box from 08:30, a target for the rest, the bot's capped entry")
     ap.add_argument("--offline", metavar="DIR")
     a = ap.parse_args(argv)
     t0 = time.time()
+    use_grid(a.grid)
     space = SMALL if a.small else FULL
     syms = [s.strip().upper() for s in a.symbols.split(",") if s.strip()]
     data = load(syms, a.days, a.offline)
@@ -323,7 +405,7 @@ def main(argv=None):
     for m in month_of:
         days_in[m] += 1
 
-    cfgs = list(itertools.product(*(space[d] for d in DIMS)))
+    cfgs = [c for c in itertools.product(*(space[d] for d in DIMS)) if valid(c)]
     jobs = [(c, a.cost_pct) for c in cfgs]
     workers = a.workers or os.cpu_count() or 1
     results = {}
@@ -479,7 +561,16 @@ def main(argv=None):
         dsr.append({"name": name, "dsr": d})
         print("   %-14s Sharpe %+.2f  DSR %.2f (se pide 0,95)" % (name, rows[k]["sharpe"], d))
 
-    out = {"symbols": sorted(data), "from": calendar[0], "to": calendar[-1], "cost_pct": a.cost_pct, "versions": len(cfgs),
+    # 7. the last year, kept out of the choice
+    ho = holdout(rows, dailies, counts, cfgs, near, eligible, calendar)
+    print("\n7. Ultimos 12 meses apartados: elegir con lo anterior y mirar solo esos meses:")
+    for name, r in ho.items():
+        print("   %-13s %s" % (name, r["label"]))
+        print("   %-13s antes: n %d, %+.3fR, Sharpe %+.2f | apartados (desde %s): n %d, %+.3fR, Sharpe %+.2f, suma %+.1fR, caida %.1fR" % (
+            "", r["in"]["n"], r["in"]["r"], r["in"]["sharpe"], r["from"], r["out"]["n"], r["out"]["r"], r["out"]["sharpe"],
+            r["out"]["total"], r["out"]["dd"]))
+
+    out = {"symbols": sorted(data), "from": calendar[0], "holdout": ho, "grid": a.grid, "to": calendar[-1], "cost_pct": a.cost_pct, "versions": len(cfgs),
            "eligible": n_elig, "top": [{k: (list(v) if k == "cfg" else v) for k, v in r.items()} for r in ranked[:30]],
            "by_dim": by_dim, "pbo": pbo, "rc": dict(rc, best=label(cfgs[rc["best"]])) if rc else None,
            "wf": {m: {r: {k: v for k, v in x.items() if k not in ("daily", "picks")} for r, x in res.items()} for m, res in wf.items()},
