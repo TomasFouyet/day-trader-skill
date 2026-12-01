@@ -674,6 +674,14 @@ class Invert(Base):
         self.assertIn("entrada a mano corto", out[-1][1])
         self.assertEqual(self.fake.positions["QQQ"]["side"], "short")
 
+    def test_a_hand_protect_stop_is_cancelled_too(self):
+        self.fake.orders["p"] = {"id": "p", "n": 3, "symbol": "QQQ", "client_order_id": "protect-QQQ-202611301000",
+                                 "status": "new", "side": "sell", "type": "stop", "stop_price": "97.00", "qty": "1"}
+        b = bars(DAY, dict(BOX, **self.down), until="10:20")
+        orb.invert(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, {}, sleep=lambda s: None)
+        self.assertEqual(self.fake.orders["p"]["status"], "canceled")
+        self.assertEqual(self.fake.positions["QQQ"]["side"], "short")
+
     def test_no_confirmation_leaves_it(self):
         b = bars(DAY, BOX, until="10:20")
         out = orb.invert(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, {}, sleep=lambda s: None)

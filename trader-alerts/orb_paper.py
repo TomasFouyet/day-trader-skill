@@ -1233,12 +1233,19 @@ def close_trades(acct, now_utc, which, prices=None, dry_run=False, sleep=time.sl
         if dry_run:
             out.append((sym, "(prueba, sin ordenes) se cerraria a mercado"))
             continue
-        mine = [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith("orb-%s-" % sym)]
+        exit_side = "buy" if r["dir"] < 0 else "sell"
+
+        def holding(o):
+            # the bot's own orders, and any other stop or limit on the exit side (a hand "protect" stop) that
+            # would hold shares and make Alpaca refuse the close
+            c = o.get("client_order_id") or ""
+            return c.startswith("orb-%s-" % sym) or (o.get("side") == exit_side and o.get("type") in ("stop", "limit", "stop_limit"))
+        mine = [o for o in acct.orders("open", sym, 100) if holding(o)]
         try:
             for o in mine:
                 acct.cancel(o["id"])
             for _ in range(10):                               # wait for Alpaca to free the shares the stops held
-                if not [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith("orb-%s-" % sym)]:
+                if not [o for o in acct.orders("open", sym, 100) if holding(o)]:
                     break
                 sleep(1.0)
             acct.submit({"symbol": sym, "qty": str(r["held"]), "side": "buy" if r["dir"] < 0 else "sell",
