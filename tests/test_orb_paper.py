@@ -640,6 +640,54 @@ class HandEntry(Base):
         self.assertFalse(self.fake.posts())
 
 
+class Invert(Base):
+    def setUp(self):
+        super(Invert, self).setUp()
+        prev = "20261117"
+        self.fake.orders.update({
+            "e": {"id": "e", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-in" % prev, "status": "filled",
+                  "side": "buy", "type": "limit", "filled_avg_price": "98.00", "filled_qty": "10", "qty": "10",
+                  "filled_at": "2026-11-17T15:20:00Z"},
+            "r": {"id": "r", "n": 2, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-run" % prev, "status": "new",
+                  "side": "sell", "type": "stop", "stop_price": "98.00", "qty": "10"}})
+        self.fake.positions["QQQ"] = {"symbol": "QQQ", "qty": "10", "side": "long", "current_price": "98.5"}
+        orig = self.fake.add
+
+        def add(o):                                       # a market order against the position nets it out
+            pos = self.fake.positions.get(o["symbol"])
+            if o.get("type") == "market" and pos and (o["side"] == "sell") == (pos["side"] == "long"):
+                o = orig(o)
+                self.fake.positions.pop(o["symbol"], None)
+                return o
+            return orig(o)
+        self.fake.add = add
+        self.down = {t: (98.6, 98.7, 98.4, 98.5) for t in ("10:10", "10:15", "10:20")}
+
+    def test_closes_the_long_and_opens_the_short(self):
+        b = bars(DAY, dict(BOX, **self.down), until="10:20")
+        out = orb.invert(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, {}, sleep=lambda s: None)
+        posts = self.fake.posts()
+        self.assertIn("man-close", posts[0]["client_order_id"])
+        self.assertEqual(posts[0]["side"], "sell")
+        self.assertEqual(posts[1]["client_order_id"], "orb-QQQ-20261118-in")
+        self.assertEqual(posts[1]["side"], "sell")
+        self.assertIn("entrada a mano corto", out[-1][1])
+        self.assertEqual(self.fake.positions["QQQ"]["side"], "short")
+
+    def test_no_confirmation_leaves_it(self):
+        b = bars(DAY, BOX, until="10:20")
+        out = orb.invert(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, {}, sleep=lambda s: None)
+        self.assertIn("se deja", out[0][1])
+        self.assertFalse(self.fake.posts())
+
+    def test_same_side_leaves_it(self):
+        up = {t: (101.5, 102.5, 101.5, 102) for t in ("10:10", "10:15", "10:20")}
+        out = orb.invert(self.acct, "QQQ", utc(DAY, "10:26"), bars(DAY, dict(BOX, **up), until="10:20"), {}, {},
+                         sleep=lambda s: None)
+        self.assertIn("mismo lado", out[0][1])
+        self.assertFalse(self.fake.posts())
+
+
 class MissingRunner(Base):
     def test_puts_the_rest_stop_next_to_the_oco(self):
         day = "20261118"

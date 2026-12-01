@@ -1309,6 +1309,41 @@ def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
         "largo" if direction > 0 else "corto", got, fill, p["stop"], target)
 
 
+def invert(acct, sym, now_utc, bars, state, prices=None, dry_run=False, sleep=time.sleep):
+    """Turn an open box trade around when today's box confirms the other side: only if the last completed bar
+    closed outside today's box AGAINST the open position, the position is closed at the market (its stops
+    cancelled first) and, once flat, enter_now opens the new side with the bot's exits. -> [(symbol, text)]."""
+    day = scan.to_eastern(now_utc).date()
+    box = box_of(bars, day)
+    if box is None:
+        return [(sym, "la caja de hoy no esta completa: no se invierte")]
+    now_et = scan.to_eastern(now_utc)
+    done = [b for b in bars if b["t"].date() == day and b["t"] + datetime.timedelta(minutes=5) <= now_et]
+    if not done:
+        return [(sym, "sin velas de hoy: no se invierte")]
+    last = done[-1]
+    k = 1 if last["c"] > box[0] else -1 if last["c"] < box[1] else 0
+    if not k:
+        return [(sym, "la ultima vela cerro dentro de la caja: no hay confirmacion, se deja como esta")]
+    pos = acct.positions().get(sym)
+    if pos is None:
+        return [enter_now(acct, sym, now_utc, bars, state, dry_run=dry_run, sleep=sleep)]
+    held = 1 if str(pos.get("side") or "long") == "long" else -1
+    if held == k:
+        return [(sym, "la caja confirma el mismo lado de la posicion abierta: se deja como esta")]
+    if dry_run:
+        return [(sym, "(prueba) cerraria el %s y entraria %s" % ("largo" if held > 0 else "corto",
+                                                                "corto" if k < 0 else "largo"))]
+    out = close_trades(acct, now_utc, sym, prices, dry_run=False, sleep=sleep)
+    for _ in range(30):
+        if sym not in acct.positions():
+            break
+        sleep(1.0)
+    else:
+        return out + [(sym, "el cierre no se lleno todavia: no se abre el otro lado (revisalo)")]
+    return out + [enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=sleep)]
+
+
 def parse_plan(text):
     """'IWM=30,QQQ=15' -> {'IWM': 30.0, 'QQQ': 15.0}."""
     plan = {}
@@ -1461,6 +1496,23 @@ def main(argv=None):
                     try:
                         done.append(enter_now(acct, sym, now_utc, bars.get(sym) or [], state,
                                               dry_run=a.dry_run or not paper.paper_on()))
+                    except paper.PaperError as e:
+                        done.append((sym, "Alpaca rechazo la orden: %s" % e))
+                print(log_line(done))
+                for sym_, txt in done:
+                    print("%s: %s" % (sym_, re.sub(r"\d", "#", txt)))
+                a.which = ""
+                time.sleep(2)
+            if a.cmd == "close" and a.which.startswith("invertir:"):
+                state = paper.read_json(STATE, {}) or {}
+                bars = fetch_bars(now_utc)
+                for sym in [x.strip().upper() for x in a.which.split(":", 1)[1].split(",") if x.strip()]:
+                    if sym not in symbols():
+                        done.append((sym, "no es un indice de la caja"))
+                        continue
+                    try:
+                        done += invert(acct, sym, now_utc, bars.get(sym) or [], state, prices,
+                                       dry_run=a.dry_run or not paper.paper_on())
                     except paper.PaperError as e:
                         done.append((sym, "Alpaca rechazo la orden: %s" % e))
                 print(log_line(done))
