@@ -45,6 +45,8 @@ VARIANTS = [
     ("Limite al cierre + 0,15R sin espera", {"entry": "cap", "cap_r": 0.15, "cap_wait": False}),
     ("Limite al cierre + 0,10R sin espera", {"entry": "cap", "cap_r": 0.10, "cap_wait": False}),
     ("Limite al cierre + 0,25R sin espera", {"entry": "cap", "cap_r": 0.25, "cap_wait": False}),
+    ("El bot en vivo, sin entrar el dia de un stop con perdida", {"entry": "cap", "cap_r": 0.15, "block_after_loss": True}),
+    ("Al cierre, sin entrar el dia de un stop con perdida", {"block_after_loss": True}),
     ("A mercado al abrir la vela siguiente (sin tope)", {"entry": "next_open"}),
     ("Pullback a la mitad del camino al borde", {"entry": "pullback", "pull_frac": 0.5}),
     ("Pullback hasta el borde de la caja", {"entry": "pullback", "pull_frac": 1.0}),

@@ -55,6 +55,7 @@ STRATEGY = {
     "max_days": 20,                   # trading days a trade may stay open
     "grace_minutes": 10,              # a signal older than this at the pass is skipped for the day
     "trail_prev_box": True,           # after the 70%, the rest's stop follows the previous session's box edge
+    "block_after_loss": True,         # a stop at a loss today (also of an earlier day's trade) ends the day for the index
     "feed": "iex",
 }
 
@@ -445,6 +446,9 @@ def enter(acct, sym, now_et, bars, positions, equity, events, state, dry_run, sl
         return
     if acct.get(cid(sym, day, "in")) is not None:
         return                                                     # already traded today
+    if STRATEGY.get("block_after_loss") and stopped_at_loss_today(acct, sym, day):
+        once(state, day, "lossday-" + sym, events, (sym, "hoy toco stop con perdida: no opera mas este indice hoy"))
+        return
     box = box_of(bars, day)
     if box is None:
         if now_et.time() >= _hm(STRATEGY["box_end"]):
@@ -533,6 +537,32 @@ def _since(state, sym, day, acct=None):
         if f is not None and (since is None or f > since):
             since = f
     return since
+
+
+def stopped_at_loss_today(acct, sym, day):
+    """True if a stop order of a box trade in sym filled today at a loss (worse than that trade's entry by more
+    than 0.05% of the price: a breakeven stop with a cent of slippage does not count)."""
+    for o in acct.orders("closed", sym, 100):
+        c = o.get("client_order_id") or ""
+        if not c.startswith("orb-%s-" % sym):
+            continue
+        for x in [o] + list(o.get("legs") or []):
+            if x.get("type") != "stop" or not _filled(x) or not x.get("filled_at"):
+                continue
+            try:
+                at = scan.to_eastern(datetime.datetime.strptime(x["filled_at"][:19], "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                continue
+            if at.date() != day:
+                continue
+            e = acct.get("-".join(c.split("-")[:3]) + "-in")
+            if e is None or not _got(e) or not e.get("filled_avg_price") or not x.get("filled_avg_price"):
+                continue
+            entry, fill = float(e["filled_avg_price"]), float(x["filled_avg_price"])
+            d = 1 if e.get("side") == "buy" else -1
+            if (fill - entry) * d < -0.0005 * entry:
+                return True
+    return False
 
 
 def closed_today_at(acct, sym, day):
@@ -763,6 +793,8 @@ def day_lines(acct, now_utc, bars_by_sym, state=None):
         closed = closed_today_at(acct, sym, day)
         if closed:
             parts.append("una operacion anterior se cerro hoy a las %s" % closed.strftime("%H:%M"))
+            if STRATEGY.get("block_after_loss") and stopped_at_loss_today(acct, sym, day):
+                parts.append("toco stop con perdida: no opera mas hoy")
         box = box_of(bars, day)
         if box is None:
             parts.append("caja sin completar")

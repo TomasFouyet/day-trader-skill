@@ -101,6 +101,18 @@ class Trades(unittest.TestCase):
         self.assertEqual((b["dir"], b["entry"], b["stop"], b.get("reversal")), (-1, 98.8, 101, True))
         self.assertEqual(len(self.run_with(moves, filter="none")), 1)      # off by default
 
+    def test_block_after_loss_skips_the_day_of_a_losing_stop(self):
+        # day 1: long at 102 that runs overnight; day 2: stopped at the box low before noon, then a new breakout
+        d2 = D + datetime.timedelta(days=1)
+        bars = day(D, dict(self.BOX, **{"11:00": (100, 102.5, 100, 102)})) + \
+            day(d2, dict(self.BOX, **{"10:30": (100, 100, 98.5, 98.8), "11:00": (98.8, 104, 98.8, 103.8)}))
+        p = {"filter": "none", "hold_days": 5}
+        both = orb.run(bars, p, [UP] * len(bars))
+        self.assertEqual([t["day"] for t in both], [D.isoformat(), d2.isoformat()])
+        self.assertEqual(both[0]["outcome"], "stop")
+        one = orb.run(bars, dict(p, block_after_loss=True), [UP] * len(bars))
+        self.assertEqual([t["day"] for t in one], [D.isoformat()])
+
     def test_entry_filter_skip_or_wait(self):
         moves = {"11:00": (100, 102.5, 100, 102), "11:30": (102, 103.5, 102, 103), "12:00": (103, 111.5, 103, 111)}
         weak = lambda i, k, hi, lo, d: self.bars[i]["c"] >= 103          # only a close of 103 or more is strong

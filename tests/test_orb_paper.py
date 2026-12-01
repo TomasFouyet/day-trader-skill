@@ -640,6 +640,34 @@ class HandEntry(Base):
         self.assertFalse(self.fake.posts())
 
 
+class LossDay(Base):
+    def prior(self, stop_fill):
+        prev = "20261117"
+        self.fake.orders.update({
+            "e": {"id": "e", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-in" % prev, "status": "filled",
+                  "side": "buy", "type": "limit", "filled_avg_price": "100.00", "filled_qty": "10", "qty": "10",
+                  "filled_at": "2026-11-17T15:20:00Z"},
+            "r": {"id": "r", "n": 2, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-run" % prev, "status": "filled",
+                  "side": "sell", "type": "stop", "stop_price": stop_fill, "qty": "10", "filled_qty": "10",
+                  "filled_avg_price": stop_fill, "filled_at": "2026-11-18T15:05:00Z"}})   # 10:05 New York
+
+    def entered(self):
+        return [b for b in self.fake.posts() if b.get("client_order_id") == "orb-QQQ-20261118-in"]
+
+    def test_a_losing_stop_today_ends_the_day(self):
+        self.prior("98.50")
+        self.assertTrue(orb.stopped_at_loss_today(self.acct, "QQQ", DAY))
+        ev = self.run_at("10:16", {"10:10": (100, 102.5, 100, 102)})
+        self.assertFalse(self.entered())
+        self.assertTrue(any("no opera mas" in t for _, t in ev))
+
+    def test_a_breakeven_stop_does_not(self):
+        self.prior("99.98")
+        self.assertFalse(orb.stopped_at_loss_today(self.acct, "QQQ", DAY))
+        self.run_at("10:16", {"10:10": (100, 102.5, 100, 102)})
+        self.assertTrue(self.entered())
+
+
 class Invert(Base):
     def setUp(self):
         super(Invert, self).setUp()

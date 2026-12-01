@@ -42,6 +42,7 @@ DEFAULTS = {
     "accept_mode": "skip",   # skip: a rejected breakout ends the day | wait: a later, stronger breakout may still enter
     "pull_frac": 0.5,    # entry "pullback": a limit back toward the box, this share of the way from the close to the edge
     "stop_mode": "box",  # box: the other edge of the box | mid: the middle of the box (closer: a cheaper R)
+    "block_after_loss": False,   # True: a trade from an earlier day stopped at a loss today ends today for the index
     "reverse": False,    # after a stop, a close past the other edge of the box (until last_entry) trades that way
     "cap_r": 0.15,       # entry "cap" (the live bot's): a limit at the close plus this many R, filled when price is inside
     "cap_wait": True,    # cap: the limit waits until last_entry | False: only the next bar's open can fill it (no wait)
@@ -324,7 +325,10 @@ def run(bars, p=None, ema=None):
     avg_rng = daily_ranges(bars, days)
     trades = []
     busy = -1                      # index of the bar where the open trade ends: one position at a time
+    blocked = set()                # days on which a trade was stopped at a loss (block_after_loss)
     for d, hi, lo, sess in boxes(bars, p):
+        if d in blocked:
+            continue
         first_dir, pick = None, None
         for i in sess:
             if bars[i]["t"].time() > last_entry:
@@ -362,6 +366,8 @@ def run(bars, p=None, ema=None):
         end_i = t["_i"] + held
         if not p["overlap"]:
             busy = end_i
+        if p["block_after_loss"] and t["outcome"] == "stop" and t["R"] < -0.1:
+            blocked.add(bars[min(end_i, len(bars) - 1)]["t"].date())
         if p["reverse"] and t["outcome"] == "stop":
             # the breakout failed: a close past the other edge of the box, still in the entry window, goes that way
             for m in sess:
