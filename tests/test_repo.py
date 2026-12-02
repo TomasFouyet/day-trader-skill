@@ -41,7 +41,8 @@ class Repo(unittest.TestCase):
     def test_root_matches_the_reel(self):
         root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
         # site/: the dashboard published on GitHub Pages (.github/workflows/dashboard.yml)
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "site", "tests"] + SKILLS))
+        # docs/: research reports (docs/backtest_sweep_stocks.md and its trades CSV)
+        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "docs", "site", "tests"] + SKILLS))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
