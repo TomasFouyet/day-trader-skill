@@ -216,6 +216,39 @@ class Offline(unittest.TestCase):
         self.assertAlmostEqual(bars[0]["c"], 5.0)
         self.assertEqual(bars[0]["t"].hour, 10)
 
+    def test_intraday_keeps_the_regular_session_only(self):
+        day = datetime.date(2024, 3, 4)
+        stamps = [int((datetime.datetime(2024, 3, 4, h, m) - ss.EPOCH).total_seconds())
+                  for h, m in ((13, 0), (14, 25), (14, 30), (20, 55), (21, 0))]   # 08:00, 09:25, 09:30, 15:55, 16:00
+        q = {k: [10.0] * 5 for k in ("open", "high", "low", "close")}
+        q["volume"] = [1] * 5
+        bars, _ = ss.parse_chart({"timestamp": stamps, "indicators": {"quote": [q]}}, day, factors={day: 1.0})
+        self.assertEqual([b["t"].strftime("%H:%M") for b in bars], ["09:30", "15:55"])
+
+    def test_five_minute_bars_offline(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copy(os.path.join(FIX, "trader-timemachine", "TSLA-5y1d.json.gz"), os.path.join(tmp, "TSLA-1d.json.gz"))
+            shutil.copy(os.path.join(FIX, "trader-timemachine", "TSLA-60d5m.json.gz"), os.path.join(tmp, "TSLA-5m.json.gz"))
+            rep = os.path.join(tmp, "r.md")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = ss.main(["--offline", tmp, "--symbols", "TSLA", "--interval", "5m", "--now", "2026-10-30 17:00",
+                                "--baseline-draws", "10", "--report", rep])
+            self.assertEqual(code, 0, err.getvalue())
+            with open(rep, encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("## Velas de 5 minutos, regla literal", text)
+            self.assertIn("solo la sesion regular", text)
+            self.assertIn("los 60 dias que entrega Yahoo", text)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_unknown_interval_is_refused(self):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ss.main(["--interval", "2m"])
+
     def test_missing_prices_are_dropped(self):
         res = {"timestamp": [1704290400, 1704376800],
                "indicators": {"quote": [{"open": [1, None], "high": [2, None], "low": [0.5, None], "close": [1.5, None],

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Backtest: liquidity sweep -> market structure shift (MSS) -> limit entry, on US stocks.
 
-Daily bars (5 years, adjusted for splits and dividends) and an hourly variant (Yahoo's 730 days).
+Daily bars (5 years, adjusted for splits and dividends), an hourly variant (Yahoo's 730 days) and 5, 15 and
+30-minute bars (regular session; Alpaca's market data when ALPACA_API_KEY_ID / ALPACA_API_SECRET_KEY are set,
+years of history, else Yahoo's last 60 days). Same rules and parameters on every timeframe.
 Clean-room: public concepts only (swing pivots, sweep, MSS, fair value gap, ATR). Closed bars only,
 nothing after a signal is used to make it. Research, never orders: it reads public charts and
 writes a report. It does not import or call trader-broker.
@@ -52,7 +54,8 @@ and the same draw repeated `--baseline-draws` times for the spread of the random
     python3 trader-analyst/sweep_stocks.py                              # daily + hourly, 40 stocks
     python3 trader-analyst/sweep_stocks.py --interval 1d --report docs/backtest_sweep_stocks.md \\
         --csv docs/backtest_sweep_stocks_trades.csv
-    python3 trader-analyst/sweep_stocks.py --offline DIR                # saved <SYM>-1d.json / -1h.json
+    python3 trader-analyst/sweep_stocks.py --interval intradia --report docs/backtest_sweep_stocks_intradia.md
+    python3 trader-analyst/sweep_stocks.py --offline DIR                # saved <SYM>-1d.json / -1h.json / -5m.json
 
 Standard library only.
 """
@@ -96,6 +99,14 @@ SEED = 20261202
 BASELINE_DRAWS = 1000
 MIN_TRADES = 30
 Q_BUCKETS = ((0, 40), (40, 60), (60, 80), (80, 101))
+
+INTRADAY = ("5m", "15m", "30m")
+INTERVALS = ("1d", "1h") + INTRADAY
+GROUPS = {"both": ("1d", "1h"), "intradia": INTRADAY, "all": INTERVALS}
+LABELS = {"1d": ("diarias", "Diario"), "1h": ("1 hora", "1 hora"), "5m": ("5 minutos", "5 minutos"),
+          "15m": ("15 minutos", "15 minutos"), "30m": ("30 minutos", "30 minutos")}
+SESSION = (datetime.time(9, 30), datetime.time(16, 0))   # regular session: Alpaca also serves extended hours
+SOURCES = {}                                             # interval -> where its bars came from
 
 UA = "Mozilla/5.0 (compatible; research-backtest/1.0)"
 HOSTS = ("query2", "query1")
@@ -155,21 +166,48 @@ def _get(url, timeout=30):
         return r.read().decode("utf-8", "replace")
 
 
-def chart_url(sym, interval, host, period1=None, period2=None):
+def chart_url(sym, interval, host, period1=None, period2=None, rng=None):
     q = urllib.parse.quote(sym.upper().replace(".", "-"))
     if interval == "1d":
         return ("https://%s.finance.yahoo.com/v8/finance/chart/%s?period1=%d&period2=%d&interval=1d"
                 "&events=div%%2Csplits" % (host, q, period1, period2))
-    return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=730d&interval=1h" % (host, q)
+    return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=%s" % (
+        host, q, rng or "730d", interval)
 
 
-def fetch(sym, interval, period1=None, period2=None, pause=0.4):
+def _marketdata():
+    """trader-scanner/marketdata.py (Alpaca market data, read only), or None."""
+    m = sys.modules.get("trader_marketdata")
+    if m is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "trader-scanner",
+                            "marketdata.py")
+        if not os.path.exists(path):
+            return None
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("trader_marketdata", path)
+        m = importlib.util.module_from_spec(spec)
+        sys.modules["trader_marketdata"] = m
+        spec.loader.exec_module(m)
+    return m
+
+
+def fetch(sym, interval, period1=None, period2=None, pause=0.4, rng=None):
+    """Yahoo's chart; 5/15/30-minute bars from Alpaca's market data first when its keys are set (years of
+    history instead of Yahoo's 60 days)."""
+    if interval in INTRADAY:
+        md = _marketdata()
+        if md is not None and md.enabled():
+            text = md.yahoo_like(chart_url(sym, interval, HOSTS[0], rng=rng))
+            if text is not None:
+                SOURCES[interval] = "Alpaca (sip, %s)" % rng
+                return text
     last = None
     for host in HOSTS:
         for attempt in (0, 1):
             try:
-                text = _get(chart_url(sym, interval, host, period1, period2))
+                text = _get(chart_url(sym, interval, host, period1, period2, rng))
                 time.sleep(pause)
+                SOURCES.setdefault(interval, "Yahoo (%s)" % (rng or ("5 anos" if interval == "1d" else "730d")))
                 return text
             except urllib.error.HTTPError as e:
                 last = "HTTP %d" % e.code
@@ -197,21 +235,25 @@ def find_file(folder, sym, interval):
     return None
 
 
-def load_text(sym, interval, offline=None, cache=None, period1=None, period2=None):
-    """A Yahoo chart: from --offline DIR, else the cache, else the network (then cached)."""
+def load_text(sym, interval, offline=None, cache=None, period1=None, period2=None, rng=None):
+    """A Yahoo-shaped chart: from --offline DIR, else the cache, else the network (then cached).
+    Intraday files carry their range in the name (<SYM>-5m-60d.json); offline also takes <SYM>-5m.json."""
+    tag = "%s-%s" % (interval, rng) if interval in INTRADAY else interval
     if offline:
-        p = find_file(offline, sym, interval)
+        p = find_file(offline, sym, tag) or find_file(offline, sym, interval)
         if not p:
-            raise DataError("no %s-%s.json in %s" % (sym, interval, offline))
+            raise DataError("no %s-%s.json in %s" % (sym, tag, offline))
+        SOURCES.setdefault(interval, "archivos guardados (%s)" % offline)
         return read_file(p)
     if cache:
-        p = find_file(cache, sym, interval)
+        p = find_file(cache, sym, tag)
         if p:
+            SOURCES.setdefault(interval, "cache (%s)" % tag)
             return read_file(p)
-    text = fetch(sym, interval, period1, period2)
+    text = fetch(sym, interval, period1, period2, rng=rng)
     if cache:
         os.makedirs(cache, exist_ok=True)
-        with open(os.path.join(cache, "%s-%s.json" % (sym, interval)), "w", encoding="utf-8") as fh:
+        with open(os.path.join(cache, "%s-%s.json" % (sym, tag)), "w", encoding="utf-8") as fh:
             fh.write(text)
     return text
 
@@ -248,6 +290,8 @@ def parse_chart(result, last_day, factors=None):
         day = t.date()
         if day > last_day:
             continue
+        if factors is not None and not SESSION[0] <= t.time() < SESSION[1]:
+            continue                                      # pre-market and after-hours bars
         if None in (o, h, l, c) or h < l or c <= 0:
             dropped += 1
             continue
@@ -653,8 +697,9 @@ def load_symbol(sym, interval, last_day, args):
     daily = chart_result(load_text(sym, "1d", args.offline, args.cache, p1, p2), sym)
     if interval == "1d":
         return parse_chart(daily, last_day)
-    hourly = chart_result(load_text(sym, "1h", args.offline, args.cache), sym)
-    return parse_chart(hourly, last_day, factors=daily_factors(daily))
+    rng = args.intraday_range if interval in INTRADAY else None
+    intra = chart_result(load_text(sym, interval, args.offline, args.cache, rng=rng), sym)
+    return parse_chart(intra, last_day, factors=daily_factors(daily))
 
 
 def periods_for(bars, interval, last_day, p):
@@ -742,7 +787,7 @@ def row(name, s, base=None):
 
 
 def interval_label(interval):
-    return "diarias" if interval == "1d" else "1 hora"
+    return LABELS[interval][0]
 
 
 def report(results, args, p, last_day, cost):
@@ -751,7 +796,7 @@ def report(results, args, p, last_day, cost):
     w("# Backtest: barrido de liquidez -> MSS -> entrada limite, acciones de EE. UU.")
     w("")
     w("Generado por `python3 trader-analyst/sweep_stocks.py` (solo libreria estandar, nunca coloca ordenes ni "
-      "toca trader-broker). Datos de Yahoo hasta el cierre del %s. Costos: %.2f%% por lado (comision %.2f%% + "
+      "toca trader-broker). Datos hasta el cierre del %s (la fuente de cada seccion se indica en ella). Costos: %.2f%% por lado (comision %.2f%% + "
       "slippage %.2f%%). Semilla de la linea base: %d." % (last_day.isoformat(), cost, args.commission_pct,
                                                           args.slippage_pct, args.seed))
     w("")
@@ -790,13 +835,14 @@ def report(results, args, p, last_day, cost):
     w("")
     for res in results:
         lines = verdict(res, cost)
-        w("- %s, %s: %s" % ("Diario" if res["interval"] == "1d" else "1 hora", rule_title(res["mss_len"], p),
+        w("- %s, %s: %s" % (LABELS[res["interval"]][1], rule_title(res["mss_len"], p),
                             lines[0][len("- Largos: "):]))
     w("")
     for res in results:
         interval = res["interval"]
         setups = res["setups"]
-        name = "%s, %s" % ("Velas diarias" if interval == "1d" else "Velas de 1 hora", rule_title(res["mss_len"], p))
+        name = "%s, %s" % ("Velas diarias" if interval == "1d" else "Velas de " + LABELS[interval][0],
+                            rule_title(res["mss_len"], p))
         per = res["periods"]
         w("## %s" % name)
         w("")
@@ -809,6 +855,12 @@ def report(results, args, p, last_day, cost):
             w("Yahoo entrega 730 dias de velas de 1 hora: la division 3:2 se aplica a ese periodo; los precios se "
               "ajustan por dividendos con el factor diario de cada fecha. Las expiraciones (10 velas) son en horas; "
               "el time stop sigue siendo 7 dias habiles.")
+        elif interval in INTRADAY:
+            w("Velas de %s de %s, solo la sesion regular (9:30 a 16:00 de Nueva York). Las primeras %d velas son "
+              "calentamiento (EMA200) y el resto se parte 3:2 en el tiempo. Mismas reglas y parametros que en "
+              "diario: las expiraciones (10 velas) son de %s; el time stop sigue siendo 7 dias habiles. Precios "
+              "ajustados por dividendos con el factor diario de cada fecha." % (
+                  LABELS[interval][0], res.get("source", "?"), p["ema_len"], LABELS[interval][0]))
         w("")
         w("### Totales")
         w("")
@@ -924,7 +976,7 @@ def report(results, args, p, last_day, cost):
                                                   fpct(a["time_pct"]), "%s | %s" % (fnum(a["pf"], "%.2f"),
                                                                                     fnum(a["dd"], "%.1f"))))
         w("")
-        w("### Veredicto: %s, %s" % ("diario" if interval == "1d" else "1 hora", rule_title(res["mss_len"], p)))
+        w("### Veredicto: %s, %s" % (LABELS[interval][1].lower(), rule_title(res["mss_len"], p)))
         w("")
         for line in verdict(res, cost):
             w(line)
@@ -933,6 +985,12 @@ def report(results, args, p, last_day, cost):
     w("")
     for line in LIMITS:
         w("- " + line)
+    short = [r for r in results if r["interval"] in INTRADAY and args.intraday_range == "60d"]
+    if short:
+        w("- Velas de 5, 15 y 30 minutos: solo %s a %s (los 60 dias que entrega Yahoo). Es un solo regimen de "
+          "mercado de unas semanas: el fuera de muestra son ~24 dias de bolsa. Con las claves de Alpaca (workflow "
+          "Investigacion, estudio sweep-acciones) el mismo codigo corre sobre 5 anos." % (
+              short[0]["periods"]["IS"][0], short[0]["periods"]["OOS"][1]))
     w("")
     return "\n".join(L)
 
@@ -1013,7 +1071,11 @@ def write_csv(path, setups, cost):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Sweep -> MSS -> limit backtest on US stocks (research, no orders).")
-    ap.add_argument("--interval", choices=("1d", "1h", "both"), default="both")
+    ap.add_argument("--interval", default="both",
+                    help="1d, 1h, 5m, 15m, 30m, comma-separated, or both (1d,1h, the default), intradia "
+                         "(5m,15m,30m), all")
+    ap.add_argument("--intraday-range", default=None,
+                    help="history of the 5/15/30-minute bars (default: 5y with Alpaca keys, else 60d, Yahoo's limit)")
     ap.add_argument("--symbols", help="comma-separated (default: the 40 in SYMBOLS)")
     ap.add_argument("--offline", help="folder with saved Yahoo charts <SYM>-1d.json(.gz) / <SYM>-1h.json(.gz)")
     ap.add_argument("--cache", default=os.path.join("trader", "sweep_stocks_cache"),
@@ -1032,6 +1094,13 @@ def main(argv=None):
     args = ap.parse_args(argv)
     args.mss_swing_len = [int(v) or None for v in args.mss_swing_len.split(",") if v.strip()]
     args.symbols = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols else list(SYMBOLS)
+    intervals = GROUPS.get(args.interval) or tuple(v.strip() for v in args.interval.split(",") if v.strip())
+    bad = [v for v in intervals if v not in INTERVALS]
+    if bad:
+        ap.error("unknown interval %s (use %s)" % (", ".join(bad), ", ".join(INTERVALS + tuple(GROUPS))))
+    if args.intraday_range is None:
+        md = _marketdata() if not args.offline else None
+        args.intraday_range = "5y" if md is not None and md.enabled() else "60d"
     p = dict(PARAMS)
     cost = args.commission_pct + args.slippage_pct
     last_day = last_closed_day(parse_now(args.now))
@@ -1041,7 +1110,7 @@ def main(argv=None):
             print(msg, file=sys.stderr)
 
     results, all_setups = [], []
-    for interval in (("1d", "1h") if args.interval == "both" else (args.interval,)):
+    for interval in intervals:
         data, missing = load_interval(interval, args.symbols, last_day, args, p, log)
         if not data:
             log("%s: no data" % interval)
@@ -1059,6 +1128,7 @@ def main(argv=None):
                     bres[(side, period)] = baseline_block(base, trades, cost, args.baseline_draws, args.seed)
             any_sym = next(iter(data.values()))
             results.append({"interval": interval, "mss_len": mss_len, "setups": setups, "data": data, "funnel": funnel,
+                            "source": SOURCES.get(interval, "?"),
                             "missing": missing, "base": bres, "periods": any_sym["periods"],
                             "dropped": sum(d["dropped"] for d in data.values())})
             all_setups.extend(setups)

@@ -1,4 +1,5 @@
-# Investigacion (solo a mano): momentum de resultados (fechas del SEC), la replica del sweep y la caja 09:00-10:30.
+# Investigacion (solo a mano): momentum de resultados (fechas del SEC), la replica del sweep, el barrido -> MSS -> limite
+# en 40 acciones (sweep-acciones) y la caja 09:00-10:30.
 # Imprime solo tablas agregadas (conteos y promedios). No toca ninguna cuenta ni coloca ordenes.
 
 name: Investigacion (resultados)
@@ -13,12 +14,16 @@ on:
       study:
         description: "Estudio a correr"
         type: choice
-        options: ["resultados", "sweep", "caja", "validar-caja", "optimizar-caja", "filtros-caja", "entradas-caja", "capas-caja", "zcoin-caja", "perdidas-caja", "tiempo-caja", "divergencias-caja"]
+        options: ["resultados", "sweep", "caja", "validar-caja", "optimizar-caja", "filtros-caja", "entradas-caja", "capas-caja", "zcoin-caja", "perdidas-caja", "tiempo-caja", "divergencias-caja", "sweep-acciones"]
         default: "resultados"
       sweep_args:
         description: "Opciones del estudio sweep (por ejemplo: --target 2 --shorts --interval 1h)"
         required: false
         default: "--interval 30m --range 5y --target 1.5"
+      acciones_args:
+        description: "Opciones del estudio sweep-acciones (5 anos de velas de Alpaca; el informe y el CSV quedan como artefacto)"
+        required: false
+        default: "--interval intradia --intraday-range 5y --baseline-draws 200"
       caja_args:
         description: "Opciones del estudio caja 09:00-10:30 (por ejemplo: --symbols QQQ,SPY,IWM,DIA --box 09:00-09:30, o --days 730 --cost-pct 0.05)"
         required: false
@@ -52,6 +57,7 @@ jobs:
           STUDY: ${{ inputs.study }}
           SWEEP_ARGS: ${{ inputs.sweep_args }}
           CAJA_ARGS: ${{ inputs.caja_args }}
+          ACCIONES_ARGS: ${{ inputs.acciones_args }}
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
           ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
           ROBUSTNESS: ${{ inputs.robustness }}
@@ -65,6 +71,13 @@ jobs:
             case "$SWEEP_ARGS" in *--debug*) export ALPACA_DEBUG=1 ;; esac
             python3 trader-analyst/sweep_study.py $SWEEP_ARGS
             exit $?
+          fi
+          if [ "$STUDY" = "sweep-acciones" ]; then
+            mkdir -p out
+            python3 trader-analyst/sweep_stocks.py $ACCIONES_ARGS --cache out/cache --report out/backtest_sweep_stocks.md --csv out/backtest_sweep_stocks_trades.csv
+            code=$?
+            [ -f out/backtest_sweep_stocks.md ] && cat out/backtest_sweep_stocks.md
+            exit $code
           fi
           if [ "$STUDY" = "divergencias-caja" ]; then
             python3 trader-analyst/orb_rsidiv.py $CAJA_ARGS
@@ -108,3 +121,12 @@ jobs:
             exit $?
           fi
           python3 trader-analyst/drift_study.py $ARGS
+      - name: Informe sweep-acciones (artefacto)
+        if: ${{ always() && inputs.study == 'sweep-acciones' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-sweep-acciones
+          path: |
+            out/backtest_sweep_stocks.md
+            out/backtest_sweep_stocks_trades.csv
+          if-no-files-found: ignore

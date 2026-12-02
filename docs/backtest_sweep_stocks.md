@@ -1,6 +1,6 @@
 # Backtest: barrido de liquidez -> MSS -> entrada limite, acciones de EE. UU.
 
-Generado por `python3 trader-analyst/sweep_stocks.py` (solo libreria estandar, nunca coloca ordenes ni toca trader-broker). Datos de Yahoo hasta el cierre del 2026-12-01. Costos: 0.10% por lado (comision 0.05% + slippage 0.05%). Semilla de la linea base: 20261202.
+Generado por `python3 trader-analyst/sweep_stocks.py` (solo libreria estandar, nunca coloca ordenes ni toca trader-broker). Datos hasta el cierre del 2026-12-01 (la fuente de cada seccion se indica en ella). Costos: 0.10% por lado (comision 0.05% + slippage 0.05%). Semilla de la linea base: 20261202.
 
 Parametros (fijados antes de correr el fuera de muestra, no se ajustaron despues): swings N=5, barrido expira a 10 velas, MSS sobre el ultimo swing contrario formado tras el barrido, entrada limite en el FVG de la vela de desplazamiento o 50% del tramo, stop = extremo del barrido -/+ 0.25 ATR(14), objetivo 2R, orden expira a 10 velas, time stop al dia habil 7, un setup por simbolo a la vez.
 

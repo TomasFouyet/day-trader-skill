@@ -1139,11 +1139,11 @@ trader-alerts/      SKILL.md, alerts.py, alerts.example.json, notify_telegram.py
                     dashboard_data.py (datos del panel)
 trader-analyst/     SKILL.md, facts.py, metrics.example.json, earnings.py, drift_study.py,
                     performance.py, robustness.py, sweep_study.py, orb_study.py, orb_validate.py,
-                    sweep_stocks.py (backtest barrido -> MSS -> limite en 40 acciones, diario y 1h)
+                    sweep_stocks.py (backtest barrido -> MSS -> limite en 40 acciones: diario, 1h, 5/15/30m)
 trader-pelosi/      SKILL.md, ptr.py
 .github/workflows/  swing-daily.yml, paper-daily.yml, caja-diaria.yml, dashboard.yml, research.yml, tests.yml
 site/               the dashboard (GitHub Pages): index.html, app.js, style.css, research/backtest.json
-docs/               backtest_sweep_stocks.md (informe) + backtest_sweep_stocks_trades.csv (cada setup)
+docs/               backtest_sweep_stocks.md (diario y 1h), backtest_sweep_stocks_intradia.md (5/15/30m) y sus CSV
 tests/              unittest suite + offline fixtures
 ```
 
