@@ -140,6 +140,18 @@ class Rules(unittest.TestCase):
         self.assertEqual((t["side"], t["status"]), ("long", "filled"))
         self.assertEqual(ss.PARAMS["mss_swing_len"], None)    # the literal rule stays the default
 
+    def test_funnel_counts_the_sweeps(self):
+        funnel = {}
+        ss.run_symbol(scenario(), funnel=funnel)
+        self.assertEqual((funnel[("long", "sweeps")], funnel[("long", "mss")]), (1, 1))
+        expired = {}                                           # no close over the swing high in 10 bars
+        bars = scenario()
+        for b in bars[38:]:
+            b.update(o=97.5, h=98.0, l=96.5, c=97.5)
+        ss.run_symbol(bars, funnel=expired)
+        self.assertEqual(expired.get(("long", "mss"), 0), 0)
+        self.assertEqual(expired[("long", "expired")], 1)
+
     def test_warm_up_setups_are_left_out(self):
         bars = scenario()
         self.assertEqual(ss.run_symbol(bars, start_day=bars[40]["day"]), [])
@@ -185,6 +197,8 @@ class Offline(unittest.TestCase):
                 lines = fh.read().splitlines()
             self.assertTrue(lines[0].startswith("interval,rule,symbol,side,period"))
             self.assertIn("## Resumen", text)
+            self.assertIn("Veredicto general", text)
+            self.assertIn("Embudo largos", text)
             self.assertIn("regla literal (MSS sobre swing N=5)", text)
             self.assertIn("variante pre-registrada (MSS sobre fractal de 2 velas)", text)
             self.assertEqual({l.split(",")[1] for l in lines[1:]} <= {"literal", "fractal2"}, True)

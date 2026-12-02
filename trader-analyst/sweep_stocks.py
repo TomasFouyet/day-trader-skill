@@ -378,9 +378,10 @@ def sessions(bars):
     return sess, last
 
 
-def run_symbol(bars, params=None, start_day=None):
+def run_symbol(bars, params=None, start_day=None, funnel=None):
     """Every setup the rules make on one symbol's bars, oldest first (setups placed before
-    `start_day` are warm-up and left out). Each one is a dict; real prices, not mirrored."""
+    `start_day` are warm-up and left out). Each one is a dict; real prices, not mirrored.
+    `funnel` (a dict) counts the sweeps from `start_day` on and what became of them."""
     p = dict(PARAMS, **(params or {}))
     n = p["swing_len"]
     views = {"long": bars, "short": mirror(bars)}
@@ -412,8 +413,13 @@ def run_symbol(bars, params=None, start_day=None):
                     ref = conf_highs[side][-1][1]             # the latest swing high, formed after the sweep
                 if ref is not None and b["c"] > ref:
                     state.update(stage="mss", m=i, mss_level=ref)
-                elif b["c"] < state["level"] or i - state["s"] >= p["sweep_expiry"]:
-                    state = None                              # failed or expired sweep: not a setup
+                    count(funnel, state, bars, first_day, "mss")
+                elif b["c"] < state["level"]:
+                    count(funnel, state, bars, first_day, "cancelled")
+                    state = None                              # failed sweep: not a setup
+                elif i - state["s"] >= p["sweep_expiry"]:
+                    count(funnel, state, bars, first_day, "expired")
+                    state = None                              # no MSS in time: not a setup
             elif stage == "mss":
                 place_order(state, X, i, atr, ema[side], active[other[side]], p)
             elif stage == "pending":
@@ -440,9 +446,16 @@ def run_symbol(bars, params=None, start_day=None):
                 b = views[side][i]
                 state = {"side": side, "stage": "swept", "s": i, "level": lvl, "extreme": b["l"],
                          "leg_high": b["h"]}
+                count(funnel, state, bars, first_day, "sweeps")
         spend_levels(views, active, i)
         add_pivots(lows, highs, active, conf_highs, i)
     return out                                                # an order still working at the end is left out
+
+
+def count(funnel, state, bars, first_day, what):
+    if funnel is not None and bars[state["s"]]["day"] >= first_day:
+        key = (state["side"], what)
+        funnel[key] = funnel.get(key, 0) + 1
 
 
 def spend_levels(views, active, i):
@@ -684,11 +697,11 @@ def load_interval(interval, symbols, last_day, args, p, log):
     return data, missing
 
 
-def run_rule(data, interval, p):
+def run_rule(data, interval, p, funnel=None):
     setups = []
     for sym, d in data.items():
         per = d["periods"]
-        for t in run_symbol(d["bars"], p, d["start"]):
+        for t in run_symbol(d["bars"], p, d["start"], funnel):
             day = t["placed"].date()
             t["period"] = "IS" if per["IS"][0] <= day <= per["IS"][1] else "OOS"
             t["symbol"] = sym
@@ -773,6 +786,13 @@ def report(results, args, p, last_day, cost):
                     " (!)" if s["filled"] < MIN_TRADES else "", fnum(s["exp"]), fnum(b.get("exp")),
                     fnum(sum(ms) / len(ms)) if ms else "-", fpct(None if ge is None else 100 * ge)))
     w("")
+    w("### Veredicto general (largos fuera de muestra, lo operable en Fintual)")
+    w("")
+    for res in results:
+        lines = verdict(res, cost)
+        w("- %s, %s: %s" % ("Diario" if res["interval"] == "1d" else "1 hora", rule_title(res["mss_len"], p),
+                            lines[0][len("- Largos: "):]))
+    w("")
     for res in results:
         interval = res["interval"]
         setups = res["setups"]
@@ -804,6 +824,17 @@ def report(results, args, p, last_day, cost):
                 w(row("%s %s" % (label, "en muestra" if period == "IS" else "fuera de muestra"), s,
                       res["base"].get(key)))
         w("")
+        fn = res.get("funnel") or {}
+        for side, label in (("long", "largos"), ("short", "cortos")):
+            g = group(setups, side=side)
+            ra = sorted(t["risk_atr"] for t in g)
+            med = ra[len(ra) // 2] if ra else None
+            w("Embudo %s (barridos desde el inicio del periodo; setups contados por fecha de la orden): %d barridos -> %d cancelados (cierre de vuelta mas alla del "
+              "nivel) y %d expirados sin MSS -> %d MSS -> %d setups contados. Riesgo mediano: %s ATR, asi que 2R "
+              "pide un movimiento de unas %s ATR antes del time stop." % (
+                  label, fn.get((side, "sweeps"), 0), fn.get((side, "cancelled"), 0), fn.get((side, "expired"), 0),
+                  fn.get((side, "mss"), 0), len(g), fnum(med, "%.1f"), fnum(None if med is None else 2 * med, "%.1f")))
+            w("")
         w("Invalidaciones (setups no llenados), por motivo:")
         w("")
         w("| Grupo | Objetivo antes de la entrada | Stop antes de llenarse | Sin llenarse en %d velas |" %
@@ -893,7 +924,7 @@ def report(results, args, p, last_day, cost):
                                                   fpct(a["time_pct"]), "%s | %s" % (fnum(a["pf"], "%.2f"),
                                                                                     fnum(a["dd"], "%.1f"))))
         w("")
-        w("### Veredicto (%s, %s)" % ("diario" if interval == "1d" else "1 hora", rule_title(res["mss_len"], p)))
+        w("### Veredicto: %s, %s" % ("diario" if interval == "1d" else "1 hora", rule_title(res["mss_len"], p)))
         w("")
         for line in verdict(res, cost):
             w(line)
@@ -938,7 +969,11 @@ def verdict(res, cost):
             ms = b["means"]
             avg = sum(ms) / len(ms)
             ge = sum(1 for x in ms if x >= s["exp"]) / float(len(ms))
-            if s["exp"] <= avg:
+            if abs(s["exp"] - avg) < 0.02:
+                txt += (" Practicamente IGUAL a la linea base al azar (azar %s R en promedio, diferencia menor a "
+                        "0.02 R): ninguna ventaja sobre entrar en dias aleatorios con el mismo stop y objetivo."
+                        % fnum(avg))
+            elif s["exp"] < avg:
                 txt += (" NO supera a la linea base al azar (azar %s R en promedio): la estrategia no muestra "
                         "ventaja sobre entrar en dias aleatorios con el mismo stop y objetivo." % fnum(avg))
             elif ge > 0.05:
@@ -1014,7 +1049,8 @@ def main(argv=None):
         base = Baseline(data, p)
         for mss_len in args.mss_swing_len:
             pr = dict(p, mss_swing_len=mss_len)
-            setups = run_rule(data, interval, pr)
+            funnel = {}
+            setups = run_rule(data, interval, pr, funnel)
             log("%s %s: %d setups" % (interval, rule_name(mss_len), len(setups)))
             bres = {}
             for side in ("long", "short"):
@@ -1022,7 +1058,7 @@ def main(argv=None):
                     trades = [t for t in group(setups, side=side, period=period) if t["status"] == "filled"]
                     bres[(side, period)] = baseline_block(base, trades, cost, args.baseline_draws, args.seed)
             any_sym = next(iter(data.values()))
-            results.append({"interval": interval, "mss_len": mss_len, "setups": setups, "data": data,
+            results.append({"interval": interval, "mss_len": mss_len, "setups": setups, "data": data, "funnel": funnel,
                             "missing": missing, "base": bres, "periods": any_sym["periods"],
                             "dropped": sum(d["dropped"] for d in data.values())})
             all_setups.extend(setups)
