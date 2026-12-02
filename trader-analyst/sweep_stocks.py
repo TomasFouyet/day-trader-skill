@@ -18,6 +18,8 @@ Rules (the defaults, fixed before the out-of-sample years were looked at):
                 came within `sweep_expiry` (10) bars. A bar that sweeps both sides is skipped.
   3. MSS        a close above the latest swing high (pivot after the sweep bar, confirmed before
                 the closing bar) for a long; a close under the latest swing low for a short.
+                Literal rule: the same N=5 swings. Variant (`--mss-swing-len 2`, declared before any
+                result, see MSS_VARIANTS): 2-bar fractals, because N=5 leaves almost no setups.
   4. Entry      the MSS bar is the displacement candle. Its fair value gap needs the next bar:
                 low of the bar after > high of the bar before (long). Limit at the gap's near edge
                 (the low of the bar after). No gap: limit at 50% of the leg from the sweep extreme
@@ -77,8 +79,13 @@ SYMBOLS = ("AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "AMD", "ORCL", "CRM"
            "XOM", "CVX", "CAT", "BA", "LMT", "UPS",
            "VZ", "NEE")
 
-PARAMS = {"swing_len": 5, "sweep_expiry": 10, "fill_expiry": 10, "atr_len": 14, "stop_atr": 0.25,
-          "target_r": 2.0, "time_stop_days": 7, "ema_len": 200}
+PARAMS = {"swing_len": 5, "mss_swing_len": None, "sweep_expiry": 10, "fill_expiry": 10, "atr_len": 14,
+          "stop_atr": 0.25, "target_r": 2.0, "time_stop_days": 7, "ema_len": 200}
+# The literal rule (MSS on an N=5 swing formed after the sweep, inside the 10-bar expiry) leaves very few
+# setups: the swing needs 5 bars on its right to be confirmed. Measured on the setup funnel only (no
+# results looked at): of 2,745 daily sweeps, 34 could reach an MSS. So a single variant is declared
+# here, before any result: the MSS breaks a 2-bar fractal (Williams) instead. Same everything else.
+MSS_VARIANTS = (None, 2)
 COMMISSION_PCT = 0.05            # per side, percent of the price
 SLIPPAGE_PCT = 0.05              # per side: together the 0.1% per side default
 YEARS = 5
@@ -381,7 +388,7 @@ def run_symbol(bars, params=None, start_day=None):
     ema_l = ema_series([b["c"] for b in bars], p["ema_len"])
     ema = {"long": ema_l, "short": [None if e is None else -e for e in ema_l]}
     lows = {s: pivots(views[s], n, "l") for s in views}       # liquidity under the price, per view
-    highs = {s: pivots(views[s], n, "h") for s in views}      # structure the MSS breaks, per view
+    highs = {s: pivots(views[s], p["mss_swing_len"] or n, "h") for s in views}   # structure the MSS breaks
     sess, last_of_session = sessions(bars)
     active = {"long": [], "short": []}                        # untouched swing lows of each view
     conf_highs = {"long": [], "short": []}                    # confirmed swing highs (pivot, level)
@@ -649,8 +656,18 @@ def periods_for(bars, interval, last_day, p):
     return {"IS": (start, split - datetime.timedelta(days=1)), "OOS": (split, last_day)}, start
 
 
-def run_interval(interval, symbols, last_day, args, p, log):
-    data, setups, missing = {}, [], []
+def rule_name(mss_len):
+    return "literal" if not mss_len else "fractal%d" % mss_len
+
+
+def rule_title(mss_len, p):
+    if not mss_len:
+        return "regla literal (MSS sobre swing N=%d)" % p["swing_len"]
+    return "variante pre-registrada (MSS sobre fractal de %d velas)" % mss_len
+
+
+def load_interval(interval, symbols, last_day, args, p, log):
+    data, missing = {}, []
     for sym in symbols:
         try:
             bars, dropped = load_symbol(sym, interval, last_day, args)
@@ -662,15 +679,23 @@ def run_interval(interval, symbols, last_day, args, p, log):
             missing.append((sym, "%d bars" % len(bars)))
             continue
         per, start = periods_for(bars, interval, last_day, p)
-        data[sym] = {"bars": bars, "periods": per, "dropped": dropped}
-        for t in run_symbol(bars, p, start):
+        data[sym] = {"bars": bars, "periods": per, "dropped": dropped, "start": start}
+        log("  %s %s: %d bars" % (interval, sym, len(bars)))
+    return data, missing
+
+
+def run_rule(data, interval, p):
+    setups = []
+    for sym, d in data.items():
+        per = d["periods"]
+        for t in run_symbol(d["bars"], p, d["start"]):
             day = t["placed"].date()
             t["period"] = "IS" if per["IS"][0] <= day <= per["IS"][1] else "OOS"
             t["symbol"] = sym
             t["interval"] = interval
+            t["rule"] = rule_name(p["mss_swing_len"])
             setups.append(t)
-        log("  %s %s: %d bars, %d setups" % (interval, sym, len(bars), sum(1 for t in setups if t["symbol"] == sym)))
-    return data, setups, missing
+    return setups
 
 
 def baseline_block(base, trades, cost, draws, seed):
@@ -703,6 +728,10 @@ def row(name, s, base=None):
         fnum(s["dd"], "%.1f"), fnum(base["exp"]) if base else "-")
 
 
+def interval_label(interval):
+    return "diarias" if interval == "1d" else "1 hora"
+
+
 def report(results, args, p, last_day, cost):
     L = []
     w = L.append
@@ -722,10 +751,32 @@ def report(results, args, p, last_day, cost):
     w("")
     w("Simbolos (%d): %s." % (len(args.symbols), ", ".join(args.symbols)))
     w("")
+    w("## Resumen")
+    w("")
+    w("Largos = lo unico operable en Fintual; cortos solo en el backtest. Expectancy neta de costos. (!) = menos "
+      "de %d trades." % MIN_TRADES)
+    w("")
+    w("| Velas | Regla | Lado | Periodo | Setups | Trades | Expect. R | Azar (1er sorteo) R | Azar promedio R |"
+      " Sorteos >= estrategia |")
+    w("|---|---|---|---|---|---|---|---|---|---|")
+    for res in results:
+        for side in ("long", "short"):
+            for period in ("IS", "OOS"):
+                s = summarize(group(res["setups"], side=side, period=period), cost)
+                b = res["base"].get((side, period)) or {}
+                ms = b.get("means") or []
+                ge = (sum(1 for x in ms if x >= s["exp"]) / float(len(ms))) if ms and s["exp"] is not None else None
+                w("| %s | %s | %s | %s | %d | %d%s | %s | %s | %s | %s |" % (
+                    interval_label(res["interval"]), "literal N=%d" % p["swing_len"] if not res["mss_len"]
+                    else "fractal %d" % res["mss_len"], "Largos" if side == "long" else "Cortos",
+                    "en muestra" if period == "IS" else "FUERA de muestra", s["setups"], s["filled"],
+                    " (!)" if s["filled"] < MIN_TRADES else "", fnum(s["exp"]), fnum(b.get("exp")),
+                    fnum(sum(ms) / len(ms)) if ms else "-", fpct(None if ge is None else 100 * ge)))
+    w("")
     for res in results:
         interval = res["interval"]
         setups = res["setups"]
-        name = "Velas diarias" if interval == "1d" else "Velas de 1 hora (variante)"
+        name = "%s, %s" % ("Velas diarias" if interval == "1d" else "Velas de 1 hora", rule_title(res["mss_len"], p))
         per = res["periods"]
         w("## %s" % name)
         w("")
@@ -842,7 +893,7 @@ def report(results, args, p, last_day, cost):
                                                   fpct(a["time_pct"]), "%s | %s" % (fnum(a["pf"], "%.2f"),
                                                                                     fnum(a["dd"], "%.1f"))))
         w("")
-        w("### Veredicto (%s)" % ("diario" if interval == "1d" else "1 hora"))
+        w("### Veredicto (%s, %s)" % ("diario" if interval == "1d" else "1 hora", rule_title(res["mss_len"], p)))
         w("")
         for line in verdict(res, cost):
             w(line)
@@ -901,7 +952,7 @@ def verdict(res, cost):
     return out
 
 
-CSV_COLS = ("interval", "symbol", "side", "period", "sweep_day", "mss_day", "placed", "kind", "entry", "stop",
+CSV_COLS = ("interval", "rule", "symbol", "side", "period", "sweep_day", "mss_day", "placed", "kind", "entry", "stop",
             "target", "risk", "risk_atr", "q", "q_disp", "q_depth", "q_trend", "q_fvg", "q_room", "status", "same_bar",
             "fill_t", "fill_price", "exit_t", "exit_price", "exit_reason", "r_gross", "r_net")
 
@@ -913,7 +964,7 @@ def write_csv(path, setups, cost):
     with open(path, "w", newline="", encoding="utf-8") as fh:
         wr = csv.writer(fh)
         wr.writerow(CSV_COLS)
-        for t in sorted(setups, key=lambda t: (t["interval"], t["symbol"], t["placed"])):
+        for t in sorted(setups, key=lambda t: (t["interval"], t["rule"], t["symbol"], t["placed"])):
             vals = []
             for c in CSV_COLS:
                 v = net_r(t, cost) if c == "r_net" and t["status"] == "filled" else t.get(c, "")
@@ -939,8 +990,12 @@ def main(argv=None):
     ap.add_argument("--baseline-draws", type=int, default=BASELINE_DRAWS)
     ap.add_argument("--report", help="write the Markdown report here (default: print it)")
     ap.add_argument("--csv", help="write every setup and trade here")
+    ap.add_argument("--mss-swing-len", default=",".join(str(v or 0) for v in MSS_VARIANTS),
+                    help="swing length(s) of the structure the MSS breaks, comma-separated; 0 = the same N as the "
+                         "sweep swings (the literal rule). Default: 0,2 (literal + the declared variant)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
+    args.mss_swing_len = [int(v) or None for v in args.mss_swing_len.split(",") if v.strip()]
     args.symbols = [s.strip().upper() for s in args.symbols.split(",")] if args.symbols else list(SYMBOLS)
     p = dict(PARAMS)
     cost = args.commission_pct + args.slippage_pct
@@ -952,20 +1007,25 @@ def main(argv=None):
 
     results, all_setups = [], []
     for interval in (("1d", "1h") if args.interval == "both" else (args.interval,)):
-        data, setups, missing = run_interval(interval, args.symbols, last_day, args, p, log)
+        data, missing = load_interval(interval, args.symbols, last_day, args, p, log)
         if not data:
             log("%s: no data" % interval)
             continue
         base = Baseline(data, p)
-        bres = {}
-        for side in ("long", "short"):
-            for period in ("IS", "OOS"):
-                trades = [t for t in group(setups, side=side, period=period) if t["status"] == "filled"]
-                bres[(side, period)] = baseline_block(base, trades, cost, args.baseline_draws, args.seed)
-        any_sym = next(iter(data.values()))
-        results.append({"interval": interval, "setups": setups, "data": data, "missing": missing, "base": bres,
-                        "periods": any_sym["periods"], "dropped": sum(d["dropped"] for d in data.values())})
-        all_setups.extend(setups)
+        for mss_len in args.mss_swing_len:
+            pr = dict(p, mss_swing_len=mss_len)
+            setups = run_rule(data, interval, pr)
+            log("%s %s: %d setups" % (interval, rule_name(mss_len), len(setups)))
+            bres = {}
+            for side in ("long", "short"):
+                for period in ("IS", "OOS"):
+                    trades = [t for t in group(setups, side=side, period=period) if t["status"] == "filled"]
+                    bres[(side, period)] = baseline_block(base, trades, cost, args.baseline_draws, args.seed)
+            any_sym = next(iter(data.values()))
+            results.append({"interval": interval, "mss_len": mss_len, "setups": setups, "data": data,
+                            "missing": missing, "base": bres, "periods": any_sym["periods"],
+                            "dropped": sum(d["dropped"] for d in data.values())})
+            all_setups.extend(setups)
     if not results:
         print("no data for any symbol", file=sys.stderr)
         return 1

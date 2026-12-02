@@ -134,6 +134,12 @@ class Rules(unittest.TestCase):
         self.assertEqual(full, cut)
         self.assertEqual(ss.run_symbol(scenario()[:39]), [])  # no order before the bar after the MSS closes
 
+    def test_mss_on_a_shorter_fractal(self):
+        # a 2-bar fractal is a swing high sooner: same sweep, same setup here, the MSS can come earlier
+        t = self.one(scenario(), params={"mss_swing_len": 2})
+        self.assertEqual((t["side"], t["status"]), ("long", "filled"))
+        self.assertEqual(ss.PARAMS["mss_swing_len"], None)    # the literal rule stays the default
+
     def test_warm_up_setups_are_left_out(self):
         bars = scenario()
         self.assertEqual(ss.run_symbol(bars, start_day=bars[40]["day"]), [])
@@ -177,7 +183,11 @@ class Offline(unittest.TestCase):
             self.assertNotIn("\u2014", text)
             with open(csvp, encoding="utf-8") as fh:
                 lines = fh.read().splitlines()
-            self.assertTrue(lines[0].startswith("interval,symbol,side,period"))
+            self.assertTrue(lines[0].startswith("interval,rule,symbol,side,period"))
+            self.assertIn("## Resumen", text)
+            self.assertIn("regla literal (MSS sobre swing N=5)", text)
+            self.assertIn("variante pre-registrada (MSS sobre fractal de 2 velas)", text)
+            self.assertEqual({l.split(",")[1] for l in lines[1:]} <= {"literal", "fractal2"}, True)
             self.assertGreater(len(lines), 1)
         finally:
             shutil.rmtree(tmp)
