@@ -341,9 +341,13 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
                         "protect-%s-%s" % (sym, now_et.strftime("%Y%m%d%H%M"))
                     acct.replace(o["id"], body)
         if not runner:
+            covered = sum(abs(_f(o.get("qty")) or 0) for o in acct.orders("open", sym, 100)
+                          if o.get("side") == exit_side and o.get("type") in ("stop", "stop_limit"))
+            if covered >= held:
+                return                                    # e.g. only shares added later are left, with their stop
             events.append((sym, "parcial cobrado y el resto sin stop: se pone en %.2f" % fill))
             if not dry_run:
-                acct.submit({"symbol": sym, "qty": str(int(held)), "side": "sell" if direction > 0 else "buy",
+                acct.submit({"symbol": sym, "qty": str(int(held - covered)), "side": "sell" if direction > 0 else "buy",
                              "type": "stop", "time_in_force": "gtc", "stop_price": "%.2f" % fill,
                              "client_order_id": cid(sym, day, "run-be2")})
         return
@@ -555,7 +559,8 @@ def stopped_at_loss_today(acct, sym, day):
                 continue
             if at.date() != day:
                 continue
-            e = acct.get("-".join(c.split("-")[:3]) + "-in")
+            pre = "-".join(c.split("-")[:3])
+            e = acct.get(pre + ("-add" if c.startswith(pre + "-addstop") else "-in"))
             if e is None or not _got(e) or not e.get("filled_avg_price") or not x.get("filled_avg_price"):
                 continue
             entry, fill = float(e["filled_avg_price"]), float(x["filled_avg_price"])
@@ -1348,6 +1353,59 @@ def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
         "largo" if direction > 0 else "corto", got, fill, p["stop"], target)
 
 
+def add_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
+    """Add to an open box position when today's box breaks the same way: a market order sized like a normal
+    entry (1R to the other edge of today's box) and a stop for the added shares at that edge. The open trade's
+    own exits are not touched. Client ids orb-SYM-YYYYMMDD-add / -addstop. -> (symbol, text)."""
+    now_et = scan.to_eastern(now_utc)
+    day = now_et.date()
+    pos = acct.positions().get(sym)
+    if pos is None:
+        return sym, "no hay posicion abierta para sumar (para entrar usa entrar:)"
+    if acct.get(cid(sym, day, "add")) is not None:
+        return sym, "ya se sumo hoy: no se suma otra vez"
+    box = box_of(bars, day)
+    if box is None:
+        return sym, "la caja de hoy no esta completa: no se suma"
+    done = [b for b in bars if b["t"].date() == day and b["t"] + datetime.timedelta(minutes=5) <= now_et]
+    if not done:
+        return sym, "sin velas de hoy: no se suma"
+    last = done[-1]
+    direction = 1 if last["c"] > box[0] else -1 if last["c"] < box[1] else 0
+    if not direction:
+        return sym, "la ultima vela cerro dentro de la caja: no hay ruptura, no se suma"
+    held = 1 if str(pos.get("side") or "long") == "long" else -1
+    if direction != held:
+        return sym, "la ruptura de hoy va contra la posicion abierta: no se suma (para darla vuelta usa invertir:)"
+    p = plan(direction, last["c"], box, acct.equity())
+    if p is None:
+        return sym, "tamano menor a 2 acciones: no se suma"
+    side, exit_side = ("buy", "sell") if direction > 0 else ("sell", "buy")
+    if dry_run:
+        return sym, "(prueba) sumaria %d a mercado; stop %.2f" % (p["qty"], p["stop"])
+    add_id = cid(sym, day, "add")
+    state.setdefault("adds", {})[add_id] = {"stop": p["stop"], "box": [box[0], box[1]], "dir": direction,
+                                            "qty": p["qty"], "at": now_et.isoformat()}
+    paper.write_json(STATE, state)
+    acct.submit({"symbol": sym, "qty": str(p["qty"]), "side": side, "type": "market", "time_in_force": "day",
+                 "client_order_id": add_id})
+    o = wait_fill(acct, add_id, tries=15, sleep=sleep)
+    got = int(_got(o))
+    if got < 1:
+        try:
+            acct.cancel(o["id"])
+        except (paper.PaperError, KeyError, TypeError):
+            pass
+        return sym, "la orden a mercado no se lleno: se cancelo, no se sumo nada"
+    fill = float(o.get("filled_avg_price") or last["c"])
+    acct.submit({"symbol": sym, "qty": str(got), "side": exit_side, "type": "stop", "time_in_force": "gtc",
+                 "stop_price": "%.2f" % p["stop"], "client_order_id": cid(sym, day, "addstop")})
+    state["adds"][add_id].update(fill=fill, qty=got)
+    paper.write_json(STATE, state)
+    return sym, "se sumaron %d en %s a %.2f; stop de lo sumado %.2f (el otro borde de la caja de hoy)" % (
+        got, "largo" if direction > 0 else "corto", fill, p["stop"])
+
+
 def invert(acct, sym, now_utc, bars, state, prices=None, dry_run=False, sleep=time.sleep):
     """Turn an open box trade around when today's box confirms the other side: only if the last completed bar
     closed outside today's box AGAINST the open position, the position is closed at the market (its stops
@@ -1535,6 +1593,23 @@ def main(argv=None):
                     try:
                         done.append(enter_now(acct, sym, now_utc, bars.get(sym) or [], state,
                                               dry_run=a.dry_run or not paper.paper_on()))
+                    except paper.PaperError as e:
+                        done.append((sym, "Alpaca rechazo la orden: %s" % e))
+                print(log_line(done))
+                for sym_, txt in done:
+                    print("%s: %s" % (sym_, re.sub(r"\d", "#", txt)))
+                a.which = ""
+                time.sleep(2)
+            if a.cmd == "close" and a.which.startswith("sumar:"):
+                state = paper.read_json(STATE, {}) or {}
+                bars = fetch_bars(now_utc)
+                for sym in [x.strip().upper() for x in a.which.split(":", 1)[1].split(",") if x.strip()]:
+                    if sym not in symbols():
+                        done.append((sym, "no es un indice de la caja"))
+                        continue
+                    try:
+                        done.append(add_now(acct, sym, now_utc, bars.get(sym) or [], state,
+                                            dry_run=a.dry_run or not paper.paper_on()))
                     except paper.PaperError as e:
                         done.append((sym, "Alpaca rechazo la orden: %s" % e))
                 print(log_line(done))

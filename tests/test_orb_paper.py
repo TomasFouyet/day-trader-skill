@@ -668,6 +668,63 @@ class LossDay(Base):
         self.assertTrue(self.entered())
 
 
+class AddToPosition(Base):
+    def setUp(self):
+        super(AddToPosition, self).setUp()
+        prev = "20261117"
+        self.fake.orders.update({
+            "e": {"id": "e", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-in" % prev, "status": "filled",
+                  "side": "buy", "type": "limit", "filled_avg_price": "98.00", "filled_qty": "10", "qty": "10",
+                  "filled_at": "2026-11-17T15:20:00Z"},
+            "r": {"id": "r", "n": 2, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-run" % prev, "status": "new",
+                  "side": "sell", "type": "stop", "stop_price": "98.00", "qty": "3"}})
+        self.fake.positions["QQQ"] = {"symbol": "QQQ", "qty": "3", "side": "long", "current_price": "102"}
+        orig = self.fake.add
+
+        def add(o):                                       # a market order adds to the position
+            pos = self.fake.positions.get(o["symbol"])
+            before = float(pos["qty"]) if pos else 0.0
+            o = orig(o)
+            if o.get("type") == "market" and pos:
+                q = before + float(o["qty"]) * (1 if o["side"] == "buy" else -1)
+                self.fake.positions[o["symbol"]] = dict(pos, qty=str(q))
+            return o
+        self.fake.add = add
+        self.up = {t: (101.5, 102.5, 101.5, 102) for t in ("10:10", "10:15", "10:20")}
+
+    def test_adds_with_its_own_stop_at_the_box(self):
+        b = bars(DAY, dict(BOX, **self.up), until="10:20")
+        sym, txt = orb.add_now(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, sleep=lambda s: None)
+        self.assertIn("se sumaron", txt)
+        posts = self.fake.posts()
+        self.assertEqual((posts[0]["type"], posts[0]["side"], posts[0]["client_order_id"]),
+                         ("market", "buy", "orb-QQQ-20261118-add"))
+        self.assertEqual((posts[1]["type"], posts[1]["side"], posts[1]["stop_price"], posts[1]["qty"]),
+                         ("stop", "sell", "99.00", posts[0]["qty"]))
+        self.assertEqual(self.fake.orders["r"]["stop_price"], "98.00")      # the open trade's stop is not touched
+        sym, txt = orb.add_now(self.acct, "QQQ", utc(DAY, "10:31"), b, {}, sleep=lambda s: None)
+        self.assertIn("ya se sumo", txt)
+
+    def test_not_against_the_position(self):
+        down = {t: (98.6, 98.7, 98.4, 98.5) for t in ("10:10", "10:15", "10:20")}
+        sym, txt = orb.add_now(self.acct, "QQQ", utc(DAY, "10:26"), bars(DAY, dict(BOX, **down), until="10:20"), {},
+                               sleep=lambda s: None)
+        self.assertIn("va contra", txt)
+        self.assertFalse(self.fake.posts())
+
+    def test_the_bot_leaves_the_added_stop_alone(self):
+        b = bars(DAY, dict(BOX, **self.up), until="10:20")
+        orb.add_now(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, sleep=lambda s: None)
+        self.fake.orders["t"] = {"id": "t", "n": 50, "symbol": "QQQ", "client_order_id": "orb-QQQ-20261117-tp",
+                                 "status": "filled", "side": "sell", "type": "limit", "qty": "7", "filled_qty": "7"}
+        self.fake.orders["r"]["status"] = "filled"                       # the old rest left at its stop
+        added = float(self.fake.positions["QQQ"]["qty"]) - 3
+        self.fake.positions["QQQ"]["qty"] = str(added)
+        n = len(self.fake.posts())
+        orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, "11:00"), [], False, {}, b)
+        self.assertEqual(len(self.fake.posts()), n)                     # no second stop on the added shares
+
+
 class Invert(Base):
     def setUp(self):
         super(Invert, self).setUp()
