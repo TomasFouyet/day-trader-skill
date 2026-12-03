@@ -685,6 +685,9 @@ class AddToPosition(Base):
             pos = self.fake.positions.get(o["symbol"])
             before = float(pos["qty"]) if pos else 0.0
             o = orig(o)
+            if o.get("order_class") == "oto":
+                o["legs"] = [{"id": o["id"] + "s", "type": "stop", "side": "sell", "qty": o["qty"], "status": "new",
+                              "stop_price": o["stop_loss"]["stop_price"]}]
             if o.get("type") == "market" and pos:
                 q = before + float(o["qty"]) * (1 if o["side"] == "buy" else -1)
                 self.fake.positions[o["symbol"]] = dict(pos, qty=str(q))
@@ -697,10 +700,10 @@ class AddToPosition(Base):
         sym, txt = orb.add_now(self.acct, "QQQ", utc(DAY, "10:26"), b, {}, sleep=lambda s: None)
         self.assertIn("se sumaron", txt)
         posts = self.fake.posts()
-        self.assertEqual((posts[0]["type"], posts[0]["side"], posts[0]["client_order_id"]),
-                         ("market", "buy", "orb-QQQ-20261118-add"))
-        self.assertEqual((posts[1]["type"], posts[1]["side"], posts[1]["stop_price"], posts[1]["qty"]),
-                         ("stop", "sell", "99.00", posts[0]["qty"]))
+        self.assertEqual(len(posts), 1)
+        self.assertEqual((posts[0]["type"], posts[0]["side"], posts[0]["client_order_id"], posts[0]["order_class"]),
+                         ("market", "buy", "orb-QQQ-20261118-add", "oto"))
+        self.assertEqual((posts[0]["stop_loss"]["stop_price"], posts[0]["time_in_force"]), ("99.00", "gtc"))
         self.assertEqual(self.fake.orders["r"]["stop_price"], "98.00")      # the open trade's stop is not touched
         sym, txt = orb.add_now(self.acct, "QQQ", utc(DAY, "10:31"), b, {}, sleep=lambda s: None)
         self.assertIn("ya se sumo", txt)

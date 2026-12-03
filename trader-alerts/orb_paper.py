@@ -343,6 +343,11 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
         if not runner:
             covered = sum(abs(_f(o.get("qty")) or 0) for o in acct.orders("open", sym, 100)
                           if o.get("side") == exit_side and o.get("type") in ("stop", "stop_limit"))
+            # plus the stop legs of shares added later (sumar: one OTO order, its stop rides as a leg)
+            for o in acct.orders("all", sym, 100):
+                if "-add" in (o.get("client_order_id") or "") and o.get("order_class") == "oto":
+                    covered += sum(abs(_f(x.get("qty")) or 0) for x in o.get("legs") or []
+                                   if x.get("type") == "stop" and x.get("status") in ("new", "accepted", "held"))
             if covered >= held:
                 return                                    # e.g. only shares added later are left, with their stop
             events.append((sym, "parcial cobrado y el resto sin stop: se pone en %.2f" % fill))
@@ -560,7 +565,7 @@ def stopped_at_loss_today(acct, sym, day):
             if at.date() != day:
                 continue
             pre = "-".join(c.split("-")[:3])
-            e = acct.get(pre + ("-add" if c.startswith(pre + "-addstop") else "-in"))
+            e = acct.get(pre + ("-add" if c.startswith(pre + "-add") else "-in"))
             if e is None or not _got(e) or not e.get("filled_avg_price") or not x.get("filled_avg_price"):
                 continue
             entry, fill = float(e["filled_avg_price"]), float(x["filled_avg_price"])
@@ -1380,15 +1385,17 @@ def add_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
     p = plan(direction, last["c"], box, acct.equity())
     if p is None:
         return sym, "tamano menor a 2 acciones: no se suma"
-    side, exit_side = ("buy", "sell") if direction > 0 else ("sell", "buy")
+    side = "buy" if direction > 0 else "sell"
     if dry_run:
         return sym, "(prueba) sumaria %d a mercado; stop %.2f" % (p["qty"], p["stop"])
     add_id = cid(sym, day, "add")
     state.setdefault("adds", {})[add_id] = {"stop": p["stop"], "box": [box[0], box[1]], "dir": direction,
                                             "qty": p["qty"], "at": now_et.isoformat()}
     paper.write_json(STATE, state)
-    acct.submit({"symbol": sym, "qty": str(p["qty"]), "side": side, "type": "market", "time_in_force": "day",
-                 "client_order_id": add_id})
+    # one order with its stop attached (OTO): Alpaca refuses a plain buy while the open trade's sell stop rests
+    # ("potential wash trade"); gtc so the stop stays overnight
+    acct.submit({"symbol": sym, "qty": str(p["qty"]), "side": side, "type": "market", "time_in_force": "gtc",
+                 "order_class": "oto", "stop_loss": {"stop_price": "%.2f" % p["stop"]}, "client_order_id": add_id})
     o = wait_fill(acct, add_id, tries=15, sleep=sleep)
     got = int(_got(o))
     if got < 1:
@@ -1398,8 +1405,6 @@ def add_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
             pass
         return sym, "la orden a mercado no se lleno: se cancelo, no se sumo nada"
     fill = float(o.get("filled_avg_price") or last["c"])
-    acct.submit({"symbol": sym, "qty": str(got), "side": exit_side, "type": "stop", "time_in_force": "gtc",
-                 "stop_price": "%.2f" % p["stop"], "client_order_id": cid(sym, day, "addstop")})
     state["adds"][add_id].update(fill=fill, qty=got)
     paper.write_json(STATE, state)
     return sym, "se sumaron %d en %s a %.2f; stop de lo sumado %.2f (el otro borde de la caja de hoy)" % (
