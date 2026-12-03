@@ -56,6 +56,9 @@ STRATEGY = {
     "grace_minutes": 10,              # a signal older than this at the pass is skipped for the day
     "trail_prev_box": True,           # after the 70%, the rest's stop follows the previous session's box edge
     "block_after_loss": True,         # a stop at a loss today (also of an earlier day's trade) ends the day for the index
+    "trim_oversized": True,           # a position above ORB_MAX_NOTIONAL_PCT is cut down to it, before the 70%,
+    "trim_cost_pct": 0.01,            #   once the price pays these costs (% per side) plus trim_min_r of profit
+    "trim_min_r": 0.05,
     "feed": "iex",
 }
 
@@ -269,6 +272,87 @@ def entry_of(acct, sym):
     return None
 
 
+def tp_of(acct, sym, day):
+    """The trade's 70% order: the first one (...-tp) or, after a trim put the exits back, the newest copy
+    (...-bHHMM-tp)."""
+    first = acct.get(cid(sym, day, "tp"))
+    later = [o for o in acct.orders("all", sym, 100)
+             if (o.get("client_order_id") or "").startswith(cid(sym, day, "b")) and (o.get("client_order_id") or "").endswith("-tp")]
+    if later:
+        return sorted(later, key=lambda o: o.get("submitted_at") or o.get("created_at") or "")[-1]
+    return first
+
+
+def trimmed_qty(acct, sym, day):
+    """Shares a trade sold to fit the size limit (orders ...-trimHHMM)."""
+    return sum(_got(o) for o in acct.orders("all", sym, 100)
+               if (o.get("client_order_id") or "").startswith(cid(sym, day, "trim")))
+
+
+def trim_oversized(acct, sym, pos, day, fill, direction, held, tp, runner, now_et, events, state, dry_run, sleep=time.sleep):
+    """Cut a position larger than ORB_MAX_NOTIONAL_PCT of the equity down to it, before the 70%, and only at a
+    small profit: once the price is past the entry by the round-trip cost (trim_cost_pct a side) plus trim_min_r.
+    The trade's exits are cancelled, the extra shares sold with a limit at that price (immediate or cancel),
+    and the 70% order and the rest's stop put back for what is left, at the same prices. -> True if it acted."""
+    price = _f(pos.get("current_price"))
+    leg = next((x for x in (tp or {}).get("legs") or [] if x.get("type") == "stop"), None)
+    if not price or tp is None or leg is None or not runner:
+        return False
+    stop, target = _f(leg.get("stop_price")), _f(tp.get("limit_price"))
+    risk = (fill - stop) * direction if stop else 0
+    if risk <= 0 or not target:
+        return False
+    keep = int(acct.equity() * max_notional_pct() / 100.0 / price)
+    extra = int(held) - keep
+    if extra < 1 or keep < 1:
+        return False
+    need = 2 * STRATEGY["trim_cost_pct"] / 100.0 * fill / risk + STRATEGY["trim_min_r"]
+    if (price - fill) * direction / risk < need:
+        once(state, day, "trimwait-" + sym, events, (sym, "posicion sobre el %g%% de la cuenta: se achica %d accion(es) "
+             "cuando este en +%.2fR (costos + %.2fR)" % (max_notional_pct(), extra, need, STRATEGY["trim_min_r"])))
+        return False
+    level = fill + direction * need * risk
+    level = math.ceil(level * 100) / 100.0 if direction > 0 else math.floor(level * 100) / 100.0
+    if dry_run:
+        events.append((sym, "(prueba) achicaria %d accion(es) a %.2f" % (extra, level)))
+        return True
+    tag = now_et.strftime("%H%M")
+    exit_side = "sell" if direction > 0 else "buy"
+    mine = [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith(cid(sym, day, ""))
+            and not (o.get("client_order_id") or "").endswith("-in")]
+    for o in mine:
+        acct.cancel(o["id"])
+    for _ in range(10):                                   # wait for Alpaca to free the shares the exits held
+        if not [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith(cid(sym, day, ""))
+                and not (o.get("client_order_id") or "").endswith("-in")]:
+            break
+        sleep(1.0)
+    got = 0
+    try:
+        tid = cid(sym, day, "trim" + tag)
+        acct.submit({"symbol": sym, "qty": str(extra), "side": exit_side, "type": "limit", "time_in_force": "ioc",
+                     "limit_price": "%.2f" % level, "client_order_id": tid})
+        got = int(_got(wait_fill(acct, tid, tries=8, sleep=sleep)))
+    finally:
+        left = int(held) - got                            # the exits go back whatever happened
+        part = max(1, min(left - 1, int(round(left * STRATEGY["partial_frac"])))) if left > 1 else left
+        q = {"dir": direction, "partial_qty": part, "runner_qty": left - part, "stop": stop, "partial_px": target}
+        oco, run_body, _ = exit_bodies(sym, day, q, fill)
+        oco["client_order_id"] = cid(sym, day, "b%s-tp" % tag)
+        run_body["client_order_id"] = cid(sym, day, "run-b%s" % tag)
+        if left > 0:
+            acct.submit(oco)
+        if q["runner_qty"] > 0:
+            acct.submit(run_body)
+    if got:
+        events.append((sym, "posicion achicada: vendidas %d accion(es) a %.2f o mejor (+%.2fR despues de costos); "
+                       "quedan %d con el mismo stop %.2f y el mismo 70%% %.2f" % (
+                           got, level, STRATEGY["trim_min_r"], left, stop, target)))
+    else:
+        events.append((sym, "no se lleno el recorte a %.2f (el precio se movio): salidas repuestas, se reintenta" % level))
+    return True
+
+
 def exit_bodies(sym, day, p, entry_px):
     """The OCO for the 70% (target at partial_r, stop at the box edge) and the stop for the other 30%.
 
@@ -327,13 +411,14 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
                 acct.cancel(o["id"])
             acct.close(sym)
         return
-    tp = acct.get(cid(sym, day, "tp"))
+    tp = tp_of(acct, sym, day)
     # the 70% is in when its order filled, or when the position is smaller than the entry (an order replaced
     # by hand gets a new id, but the shares tell)
     try:
         bought = abs(float(entry.get("filled_qty") or 0))
     except (TypeError, ValueError):
         bought = 0.0
+    bought -= trimmed_qty(acct, sym, day)                 # shares sold to fit the size limit are not the 70%
     # (a "replaced" 70% order was edited by hand: its new copy, not this one, carries on, so the shares decide)
     tp_open = tp is not None and tp.get("status") in ("new", "accepted", "held", "pending_new", "partially_filled",
                                                       "pending_replace")
@@ -341,6 +426,9 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
     leg_out = tp is not None and any(_filled(x) for x in tp.get("legs") or [] if x.get("type") == "stop")
     partial_done = (tp is not None and _filled(tp)) or (bought > 0 and held < bought and not tp_open and not leg_out)
     runner = [o for o in open_orders if (o.get("client_order_id") or "").startswith(cid(sym, day, "run"))]
+    if not partial_done and tp_open and STRATEGY.get("trim_oversized") and \
+            trim_oversized(acct, sym, pos, day, fill, direction, held, tp, runner, now_et, events, state, dry_run):
+        return
     if partial_done:
         # the rest's stop: the entry (breakeven), or the previous session's box edge once that is better and the
         # price is still on the right side of it (STRATEGY["trail_prev_box"]); only ever closer to the price
@@ -400,7 +488,7 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
     if open_orders and not runner:
         # the 70% order is there but the rest has no stop (Alpaca refused it, e.g. while the entry was still
         # being cancelled): put it at the 70% order's stop
-        oco = next((o for o in open_orders if (o.get("client_order_id") or "") == cid(sym, day, "tp")), None)
+        oco = next((o for o in open_orders if (o.get("client_order_id") or "").endswith("-tp")), None)
         leg = next((x for x in (oco or {}).get("legs") or [] if x.get("type") == "stop"), None)
         covered = sum(abs(float(o.get("qty") or 0)) for o in open_orders if o.get("type") in ("stop", "limit"))
         missing = int(held - covered)
@@ -760,7 +848,7 @@ def audit_rows(acct, now_utc, bars_by_sym, day=None):
             closed_at = sig[0]["t"] + datetime.timedelta(minutes=5)
             row.update(bar=sig[0]["t"].strftime("%H:%M"), delay_s=int((end - closed_at).total_seconds()),
                        slip_R=(close - fill) * d / risk if risk else None, risk_ratio=abs(fill - edge) / risk if risk else None)
-        tp = acct.get(cid(sym, day, "tp"))
+        tp = tp_of(acct, sym, day)
         if tp is not None:
             row["tp_status"] = tp.get("status")
         filled_at = scan.to_eastern(_utc_of(o.get("filled_at")) or now_utc)
@@ -925,7 +1013,9 @@ def trades_from_orders(orders):
         pnl = sum(((_f(o.get("filled_avg_price")) or 0) - px) * side * (_f(o.get("filled_qty")) or 0) for o in exits)
         risk = abs(px - stop) * qty if (stop and px and qty) else None
         partial = any((o.get("client_order_id") or "").endswith("-tp") and o.get("status") == "filled" for o in os_)
-        tp = next((o for o in os_ if (o.get("client_order_id") or "").endswith("-tp")), None)
+        tps = sorted([o for o in os_ if (o.get("client_order_id") or "").endswith("-tp")],
+                     key=lambda o: o.get("submitted_at") or o.get("created_at") or "")
+        tp = tps[-1] if tps else None                     # after a trim, the newest copy
         live_stops = [{"price": _f(o.get("stop_price")), "qty": _f(o.get("qty")),
                        "kind": (o.get("client_order_id") or "").split("-", 3)[-1]}
                       for o in os_ if o.get("type") == "stop" and o.get("status") in ("new", "accepted", "held", "pending_new")
@@ -954,6 +1044,14 @@ def exit_name(kind):
         return "\U0001F4C8 stop en la caja anterior"
     if kind.startswith("run-m"):
         return "\U0001F6D1 stop movido a mano"
+    if kind.startswith("trim"):
+        return "\u2702 recorte por tamano"
+    if kind[:1] == "b" and kind[1:2].isdigit() and kind.endswith("-tp-leg"):
+        return EXIT_ES["tp-leg"]
+    if kind[:1] == "b" and kind[1:2].isdigit() and kind.endswith("-tp"):
+        return EXIT_ES["tp"]
+    if kind.startswith("run-b") and kind[5:6].isdigit():
+        return EXIT_ES["run"]
     return EXIT_ES.get(kind, "salida")
 
 
@@ -1071,7 +1169,7 @@ def adjust(acct, now_utc, bars_by_sym, plan, above_pct, dry_run=False, sleep=tim
         bought = int(_got(entry)) or held
         mine = [o for o in acct.orders("open", sym, 100) if (o.get("client_order_id") or "").startswith(cid(sym, tday, ""))]
         runner = next((o for o in mine if (o.get("client_order_id") or "").startswith(cid(sym, tday, "run"))), None)
-        oco = next((o for o in mine if (o.get("client_order_id") or "") == cid(sym, tday, "tp")), None)
+        oco = next((o for o in mine if (o.get("client_order_id") or "").endswith("-tp")), None)
         todays = [b for b in bars_by_sym.get(sym) or [] if b["t"].date() == today and b["t"].time() >= datetime.time(9, 30)]
         new_stop = None
         if todays:
@@ -1160,7 +1258,7 @@ def book(acct, prices=None):
         held = int(abs(float(pos.get("qty") or 0)))
         rec = (paper.read_json(STATE, {}) or {}).get("trades", {}).get(entry.get("client_order_id"), {})
         stop0 = rec.get("stop")
-        tp = acct.get(cid(sym, tday, "tp"))
+        tp = tp_of(acct, sym, tday)
         if stop0 is None:
             first = acct.get(cid(sym, tday, "run"))           # the runner's first stop: the box edge
             stop0 = _f((first or {}).get("stop_price"))

@@ -692,6 +692,54 @@ class Sizing(Base):
         self.assertAlmostEqual(orb.in_use(self.acct), 5000 + 15 * 100)
 
 
+class Trim(Base):
+    def setUp(self):
+        super(Trim, self).setUp()
+        d = "20261118"
+        self.fake.orders.update({
+            "e": {"id": "e", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-in" % d, "status": "filled",
+                  "side": "buy", "type": "limit", "filled_avg_price": "100.00", "filled_qty": "400", "qty": "400",
+                  "filled_at": "2026-11-18T15:15:00Z"},
+            "t": {"id": "t", "n": 2, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-tp" % d, "status": "new",
+                  "side": "sell", "type": "limit", "limit_price": "103.40", "qty": "280", "order_class": "oco",
+                  "legs": [{"id": "tl", "type": "stop", "stop_price": "98.00", "status": "held", "qty": "280"}]},
+            "r": {"id": "r", "n": 3, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-run" % d, "status": "new",
+                  "side": "sell", "type": "stop", "stop_price": "98.00", "qty": "120"}})
+        self.fake.positions["QQQ"] = {"symbol": "QQQ", "qty": "400", "side": "long", "current_price": "100.05"}
+
+    def manage(self, hhmm="11:00"):
+        ev = []
+        orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, hhmm), ev, False, {}, [])
+        return ev
+
+    def test_waits_for_a_small_profit(self):
+        ev = self.manage()                                # +0.025R: below costs + 0.05R
+        self.assertFalse(self.fake.posts())
+        self.assertIn("cuando este en +0.06R", ev[0][1])
+
+    def test_sells_the_extra_and_puts_the_exits_back(self):
+        self.fake.positions["QQQ"]["current_price"] = "100.40"
+        self.manage()
+        posts = self.fake.posts()
+        trim = posts[0]
+        keep = int(25000 / 100.40)
+        self.assertEqual((trim["type"], trim["time_in_force"], trim["limit_price"], trim["qty"]),
+                         ("limit", "ioc", "100.12", str(400 - keep)))          # entry + 0.06R, 1R = 2.00
+        self.assertEqual(self.fake.orders["t"]["status"], "canceled")
+        self.assertEqual(self.fake.orders["r"]["status"], "canceled")
+        oco, run = posts[1], posts[2]
+        self.assertTrue(oco["client_order_id"].endswith("-tp") and "-b1100-" in oco["client_order_id"])
+        self.assertEqual((oco["limit_price"], oco["stop_loss"]["stop_price"]), ("103.40", "98.00"))
+        self.assertEqual(int(oco["qty"]) + int(run["qty"]), keep)
+        self.assertEqual((run["stop_price"], run["client_order_id"]), ("98.00", "orb-QQQ-20261118-run-b1100"))
+        # next pass: the trade is the right size and the 70% is not taken
+        self.fake.positions["QQQ"] = {"symbol": "QQQ", "qty": str(keep), "side": "long", "current_price": "100.40"}
+        n = len(self.fake.posts())
+        ev = self.manage("11:05")
+        self.assertEqual(len(self.fake.posts()), n)
+        self.assertFalse([e for e in ev if "breakeven" in e[1] or "parcial" in e[1]])
+
+
 class AddToPosition(Base):
     def setUp(self):
         super(AddToPosition, self).setUp()
