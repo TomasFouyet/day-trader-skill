@@ -95,8 +95,30 @@ def risk_pct():
 
 
 def max_notional_pct():
-    """Largest position, as % of the equity (ORB_MAX_NOTIONAL_PCT, default 50)."""
-    return env_float("ORB_MAX_NOTIONAL_PCT", 50.0)
+    """Largest position, as % of the equity (ORB_MAX_NOTIONAL_PCT, default 25: four at once fit in the account)."""
+    return env_float("ORB_MAX_NOTIONAL_PCT", 25.0)
+
+
+def max_gross_pct():
+    """Everything invested at once (all positions plus resting box entries), as % of the equity
+    (ORB_MAX_GROSS_PCT, default 100: never on margin)."""
+    return env_float("ORB_MAX_GROSS_PCT", 100.0)
+
+
+def in_use(acct):
+    """Money already invested: every position's market value plus what the box entries still waiting may buy."""
+    used = 0.0
+    for p in acct.positions().values():
+        mv = _f(p.get("market_value"))
+        if mv is None:
+            mv = (_f(p.get("qty")) or 0) * (_f(p.get("current_price")) or 0)
+        used += abs(mv)
+    for o in acct.orders("open", None, 200):
+        c = o.get("client_order_id") or ""
+        if c.startswith("orb-") and c.endswith("-in") and o.get("limit_price"):
+            left = (_f(o.get("qty")) or 0) - (_f(o.get("filled_qty")) or 0)
+            used += max(0.0, left) * (_f(o.get("limit_price")) or 0)
+    return used
 
 
 def max_slip_r():
@@ -153,8 +175,10 @@ def first_signal(bars, day, box, now_et, since=None, s=STRATEGY):
     return None
 
 
-def plan(direction, entry, box, equity, s=STRATEGY):
-    """Order sizes and prices for a trade. -> dict, or None when the size rounds below 2 shares."""
+def plan(direction, entry, box, equity, s=STRATEGY, used=0.0):
+    """Order sizes and prices for a trade: ORB_RISK_PCT of the equity to the stop, but no position above
+    ORB_MAX_NOTIONAL_PCT of the equity and nothing past ORB_MAX_GROSS_PCT invested in all (`used` is what is
+    already in). -> dict, or None when the size rounds below 2 shares."""
     hi, lo, _ = box
     stop = lo if direction > 0 else hi
     risk = (entry - stop) * direction
@@ -162,6 +186,7 @@ def plan(direction, entry, box, equity, s=STRATEGY):
         return None
     qty = int(equity * risk_pct() / 100.0 / risk)
     qty = min(qty, int(equity * max_notional_pct() / 100.0 / entry))
+    qty = min(qty, int(max(0.0, equity * max_gross_pct() / 100.0 - used) / entry))
     if qty < 2:
         return None
     part = max(1, min(qty - 1, int(round(qty * s["partial_frac"]))))
@@ -472,9 +497,9 @@ def enter(acct, sym, now_et, bars, positions, equity, events, state, dry_run, sl
     if now_et - closed_at > datetime.timedelta(minutes=STRATEGY["grace_minutes"]):
         once(state, day, "missed-" + sym, events, (sym, "se paso la senal de las %s: hoy no entra" % closed_at.strftime("%H:%M")))
         return
-    p = plan(direction, bar["c"], box, equity)
+    p = plan(direction, bar["c"], box, equity, used=in_use(acct))
     if p is None:
-        once(state, day, "small-" + sym, events, (sym, "tamano menor a 2 acciones con el riesgo configurado: no entra"))
+        once(state, day, "small-" + sym, events, (sym, "tamano menor a 2 acciones (riesgo configurado o la cuenta ya invertida al limite): no entra"))
         return
     side = "buy" if direction > 0 else "sell"
     label = "largo" if direction > 0 else "corto"
@@ -1329,7 +1354,7 @@ def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
     direction = 1 if last["c"] > box[0] else -1 if last["c"] < box[1] else 0
     if not direction:
         return sym, "la ultima vela cerro dentro de la caja: no hay ruptura, no se entra"
-    p = plan(direction, last["c"], box, acct.equity())
+    p = plan(direction, last["c"], box, acct.equity(), used=in_use(acct))
     if p is None:
         return sym, "tamano menor a 2 acciones: no se entra"
     side = "buy" if direction > 0 else "sell"
@@ -1382,7 +1407,7 @@ def add_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
     held = 1 if str(pos.get("side") or "long") == "long" else -1
     if direction != held:
         return sym, "la ruptura de hoy va contra la posicion abierta: no se suma (para darla vuelta usa invertir:)"
-    p = plan(direction, last["c"], box, acct.equity())
+    p = plan(direction, last["c"], box, acct.equity(), used=in_use(acct))
     if p is None:
         return sym, "tamano menor a 2 acciones: no se suma"
     side = "buy" if direction > 0 else "sell"

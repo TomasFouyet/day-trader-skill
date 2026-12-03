@@ -668,6 +668,30 @@ class LossDay(Base):
         self.assertTrue(self.entered())
 
 
+class Sizing(Base):
+    BOX = (101.0, 99.0, 12)
+
+    def test_a_narrow_box_is_capped_at_a_quarter_of_the_account(self):
+        # long at 101.4 with the stop at 99.0: risk 2.4, so 0.25% of 100000 would be 104 shares (~10.5%)...
+        p = orb.plan(1, 101.4, self.BOX, 100000.0)
+        self.assertEqual(p["qty"], 104)
+        # ... but a stop 0.1 away would want 2500 shares: capped at 25% of the account
+        p = orb.plan(1, 99.1, self.BOX, 100000.0)
+        self.assertEqual(p["qty"], int(25000 / 99.1))
+
+    def test_never_on_margin(self):
+        p = orb.plan(1, 99.1, self.BOX, 100000.0, used=90000.0)
+        self.assertEqual(p["qty"], int(10000 / 99.1))
+        self.assertIsNone(orb.plan(1, 99.1, self.BOX, 100000.0, used=99950.0))
+
+    def test_in_use_counts_positions_and_waiting_entries(self):
+        self.fake.positions["SPY"] = {"symbol": "SPY", "qty": "-10", "side": "short", "market_value": "-5000"}
+        self.fake.orders["w"] = {"id": "w", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-20261118-in",
+                                 "status": "new", "side": "buy", "type": "limit", "qty": "20", "filled_qty": "5",
+                                 "limit_price": "100"}
+        self.assertAlmostEqual(orb.in_use(self.acct), 5000 + 15 * 100)
+
+
 class AddToPosition(Base):
     def setUp(self):
         super(AddToPosition, self).setUp()
