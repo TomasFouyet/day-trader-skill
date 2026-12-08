@@ -86,6 +86,70 @@ def box_audit(positions, fresh, pub):
     return lines, bad
 
 
+def _kind(cid_):
+    """An order's origin for the log: the orb part after orb-SYM-DAY, or swing / protect / other."""
+    c = cid_ or ""
+    if c.startswith("orb-"):
+        parts = c.split("-", 3)
+        return "orb %s %s" % (parts[2] if len(parts) > 2 else "?", parts[3] if len(parts) > 3 else "?")
+    for p in ("swing-", "protect-"):
+        if c.startswith(p):
+            return p[:-1]
+    return "otra (sin id del bot)"
+
+
+def box_shares(positions, trades, orders, now_utc, days=10):
+    """Per index: Alpaca's position (side, % of the open trades' entries) against what the panel's trades say is
+    still open, and every filled order of the last days that is not an orb order (it moves shares the panel does
+    not count). Quantities only as % of the trade's entry. -> lines, mismatches."""
+    lines, bad = [], 0
+    since = now_utc - datetime.timedelta(days=days)
+    for s in orb.symbols():
+        opens = [t for t in trades if t["symbol"] == s and t.get("open")]
+        want = sum(t["dir"] * ((t.get("qty") or 0) - (t.get("closed_qty") or 0)) for t in opens)
+        pos = positions.get(s)
+        real = _f(pos.get("qty")) if pos else 0.0
+        if pos and str(pos.get("side") or "long") == "short" and real > 0:
+            real = -real
+        base = max([t.get("qty") or 0 for t in opens] + [abs(real), 1.0])
+        ok = abs(real - want) < 0.5
+        bad += 0 if ok else 1
+        lines.append("  %s %s: Alpaca %s | el panel cuenta %s%s" % (
+            "OK " if ok else "!! ", s, _side(real, base), _side(want, base),
+            "" if ok else " -> diferencia %+.0f%% de la entrada" % (100.0 * (real - want) / base)))
+        for t in opens:
+            q = t.get("qty") or 0
+            lines.append("      abierta en el panel: %s %s, entro %s, sale %.0f%%, queda %.0f%%, salidas: %s" % (
+                t["id"], t["side"], (t.get("entry_time") or "")[:16],
+                100.0 * (t.get("closed_qty") or 0) / q if q else 0, 100.0 * (q - (t.get("closed_qty") or 0)) / q if q else 0,
+                ", ".join("%s %.0f%%" % (x.get("kind"), 100.0 * (x.get("qty") or 0) / q if q else 0)
+                          for x in t.get("exits") or []) or "ninguna"))
+        for o in orders:
+            if str(o.get("symbol") or "").upper() != s or (o.get("client_order_id") or "").startswith("orb-"):
+                continue
+            got = _f(o.get("filled_qty")) or 0
+            t = orb._utc_of(o.get("filled_at")) if o.get("filled_at") else None
+            if got <= 0 or t is None or t < since:
+                continue
+            lines.append("      !! orden llena que no es del bot de la caja: %s %s %s %s, %s NY, %.0f%% de la entrada" % (
+                _kind(o.get("client_order_id")), o.get("side"), o.get("type"), o.get("status"),
+                scan.to_eastern(t).strftime("%m-%d %H:%M"), 100.0 * got / base))
+    return lines, bad
+
+
+def _f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _side(q, base):
+    if abs(q) < 0.5:
+        return "sin posicion"
+    return "%s %.0f%%" % ("largo" if q > 0 else "corto", 100.0 * abs(q) / base)
+
+
 def swing_audit(positions, orders, state, fresh, pub):
     syms = set(orb.symbols())
     real = {s for s in positions if s not in syms}
@@ -139,6 +203,10 @@ def main(argv=None):
     lb, bb = box_audit(positions, fresh_box, pub_box)
     print("\nCaja de las 09:00:")
     print("\n".join(lb))
+    lq, bq = box_shares(positions, fresh_box["trades"], orders, now_utc)
+    print("\nCaja, acciones por indice (Alpaca contra lo que el panel da por abierto, en % de la entrada):")
+    print("\n".join(lq))
+    bb += bq
     ls, bs = swing_audit(positions, orders, swing_state, fresh_swing, pub_swing)
     print("\nSwing:")
     print("\n".join(ls) or "  sin operaciones")
