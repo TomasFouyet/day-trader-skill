@@ -13,7 +13,7 @@ on:
       study:
         description: "Estudio a correr"
         type: choice
-        options: ["resultados", "sweep", "caja", "validar-caja", "optimizar-caja", "filtros-caja", "entradas-caja", "capas-caja", "zcoin-caja", "perdidas-caja", "tiempo-caja", "divergencias-caja", "cortos1r-caja", "reel-caja"]
+        options: ["resultados", "sweep", "caja", "validar-caja", "optimizar-caja", "filtros-caja", "entradas-caja", "capas-caja", "zcoin-caja", "perdidas-caja", "tiempo-caja", "divergencias-caja", "cortos1r-caja", "reel-caja", "reel-futuros"]
         default: "resultados"
       sweep_args:
         description: "Opciones del estudio sweep (por ejemplo: --target 2 --shorts --interval 1h)"
@@ -44,6 +44,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Datos de los indices (cache, solo para reel-futuros)
+        if: inputs.study == 'reel-futuros'
+        uses: actions/cache/restore@v4
+        with:
+          path: futures-cache
+          key: futures-dukascopy-v1-${{ github.run_id }}
+          restore-keys: futures-dukascopy-v1-
       - name: Estudio de momentum de resultados (SEC 8-K 2.02 + precios diarios desde 2005)
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
@@ -64,6 +71,14 @@ jobs:
             if [ -n "$LIMIT" ]; then SWEEP_ARGS="$SWEEP_ARGS --limit $LIMIT"; fi
             case "$SWEEP_ARGS" in *--debug*) export ALPACA_DEBUG=1 ;; esac
             python3 trader-analyst/sweep_study.py $SWEEP_ARGS
+            exit $?
+          fi
+          if [ "$STUDY" = "reel-futuros" ]; then
+            python3 trader-analyst/futures_data.py --out futures-data --cache futures-cache --years 10 || exit $?
+            echo; echo "=== Costo como en el reel (~1 punto del NQ por operacion: 0.0025% por lado) ==="
+            python3 trader-analyst/orb_reel.py --offline futures-data --symbols NQ,ES --cost-pct 0.0025 $CAJA_ARGS || exit $?
+            echo; echo "=== Costo como en nuestros estudios (0.01% por lado) ==="
+            python3 trader-analyst/orb_reel.py --offline futures-data --symbols NQ,ES --cost-pct 0.01 $CAJA_ARGS
             exit $?
           fi
           if [ "$STUDY" = "reel-caja" ]; then
@@ -116,3 +131,9 @@ jobs:
             exit $?
           fi
           python3 trader-analyst/drift_study.py $ARGS
+      - name: Guardar los datos de los indices (cache)
+        if: always() && inputs.study == 'reel-futuros'
+        uses: actions/cache/save@v4
+        with:
+          path: futures-cache
+          key: futures-dukascopy-v1-${{ github.run_id }}
