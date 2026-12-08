@@ -48,10 +48,10 @@ def decode(raw, day, scale):
     return out
 
 
-def get(url, tries=4):
+def get(url, tries=3):
     for k in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=20) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -178,7 +178,7 @@ def main(argv=None):
     ap.add_argument("--years", type=float, default=10.0)
     ap.add_argument("--cache")
     ap.add_argument("--symbols", default="NQ,ES")
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     end = datetime.date.today()
@@ -189,8 +189,32 @@ def main(argv=None):
     for sym in [s.strip().upper() for s in a.symbols.split(",") if s.strip()]:
         inst = INSTRUMENTS[sym]
         t0 = time.time()
+        stats = {"ok": 0, "fail": 0, "t": time.time()}
+
+        def one(d):
+            try:
+                r = day_file(inst, d, a.cache)
+                stats["ok"] += 1
+            except Exception as e:                                       # noqa: BLE001 (timeouts, refusals)
+                stats["fail"] += 1
+                if stats["fail"] <= 3:
+                    print("    %s %s: %s %s" % (sym, d, type(e).__name__, str(e)[:120]), flush=True)
+                r = None
+            n = stats["ok"] + stats["fail"]
+            if n % 250 == 0:
+                print("    %s: %d de %d dias (%d fallaron), %.0fs" % (sym, n, len(days), stats["fail"],
+                                                                     time.time() - stats["t"]), flush=True)
+            return d, r
         with concurrent.futures.ThreadPoolExecutor(a.workers) as ex:
-            raws = list(ex.map(lambda d: (d, day_file(inst, d, a.cache)), days))
+            raws = list(ex.map(one, days))
+        failed = [d for d, r in raws if r is None]
+        if failed:
+            print("  %s: %d de %d dias no se pudieron bajar (se reintentan en la proxima corrida, el resto queda en"
+                  " cache)" % (sym, len(failed), len(days)))
+        if len(failed) > 0.02 * len(days):
+            print("  %s: demasiados dias sin bajar para un estudio confiable" % sym)
+            continue
+        raws = [(d, r) for d, r in raws if r is not None]
         # the scale, from the last day with data against the futures' last daily close
         last = next(((d, r) for d, r in reversed(raws) if r), None)
         if last is None:
@@ -210,7 +234,8 @@ def main(argv=None):
         print("  %s (%s): %d velas de 5 min, %d dias sin datos (fines de semana, feriados), escala 1/%d, %s a %s, %.0fs" % (
             sym, inst, len(bars), empty, scale, ny(bars[0][0]).date(), ny(bars[-1][0]).date(), time.time() - t0))
         check(sym, bars)
-    return 0
+    missing = [s_ for s_ in a.symbols.split(",") if not os.path.exists(os.path.join(a.out, s_.strip().upper() + ".json.gz"))]
+    return 2 if missing else 0
 
 
 if __name__ == "__main__":
