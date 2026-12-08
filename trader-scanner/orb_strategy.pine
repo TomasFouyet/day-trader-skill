@@ -9,7 +9,8 @@
 //     sin filtro de medias. Solo velas que cierran hasta las 13:00. Una operacion al dia y ninguna mientras
 //     haya otra abierta.
 //  3. Entrada al cierre de esa vela. Stop en el otro borde de la caja.
-//  4. Al llegar a 1,7R se cierra el 70% y el stop del 30% restante pasa a la entrada (breakeven). El resto
+//  4. Al llegar a 1,7R se cierra el 70% y el stop del 30% restante pasa a la entrada (breakeven: el precio
+//     al que se entro, no el otro borde de la caja). El resto
 //     no tiene objetivo ("Objetivo" 1,7 = igual al parcial) y no se cierra a las 16:00.
 //  5. Lo que siga abierto a los 20 dias de mercado se cierra.
 //
@@ -175,6 +176,7 @@ var map<string, float> riskById = map.new<string, float>()
 var map<string, float> qtyById = map.new<string, float>()
 var map<string, float> runTgtById = map.new<string, float>()
 var map<string, bool> beDone = map.new<string, bool>()
+var map<string, bool> partialHit = map.new<string, bool>()   // el 70% de esta operacion ya se cerro
 var float showStop = na   // stop vigente de la ultima operacion (pasa a la entrada tras el parcial)
 var float showTgt = na    // proximo objetivo (el parcial; despues, el del resto si lo hay)
 retest = entryMode == "Retesteo (limite)"
@@ -198,26 +200,16 @@ if longOk or shortOk
         // parcial: partialPct % al llegar a partialR; el resto va al objetivo si es mayor, si no al cierre
         float runTgt = tpR > partialR ? tgtPx : na
         runTgtById.put(tid, runTgt)
-        strategy.exit(tid + "p", tid, qty_percent = partialPct, stop = stopPx, limit = entryPx + dir * partialR * riskPts)
-        strategy.exit(tid + "r", tid, stop = stopPx, limit = runTgt)
+        strategy.exit(tid + "p", tid, qty_percent = partialPct, stop = stopPx, limit = entryPx + dir * partialR * riskPts,
+             comment_profit = str.tostring(partialPct, "#") + "% a " + str.tostring(partialR, "#.0#") + "R", comment_loss = "stop")
+        strategy.exit(tid + "r", tid, stop = stopPx, limit = runTgt, comment_profit = "objetivo", comment_loss = "stop")
         showTgt := entryPx + dir * partialR * riskPts
     else
-        strategy.exit(tid + "x", tid, stop = stopPx, limit = tgtPx)
+        strategy.exit(tid + "x", tid, stop = stopPx, limit = tgtPx, comment_profit = "objetivo", comment_loss = "stop")
         showTgt := tgtPx
     showStop := stopPx
     traded := true
     nOrders += 1
-
-// despues del parcial, el stop del resto pasa al precio de entrada (breakeven)
-if usePartial and strategy.opentrades > 0
-    for i = 0 to strategy.opentrades - 1
-        eid = strategy.opentrades.entry_id(i)
-        q0 = qtyById.get(eid)
-        if not na(q0) and math.abs(strategy.opentrades.size(i)) < q0 and not beDone.contains(eid)
-            strategy.exit(eid + "r", eid, stop = strategy.opentrades.entry_price(i), limit = runTgtById.get(eid))
-            beDone.put(eid, true)
-            showStop := strategy.opentrades.entry_price(i)
-            showTgt := runTgtById.get(eid)
 
 // lo que siga abierto a los maxDays dias de mercado se cierra (a partir de las 15:30)
 var int dayCount = 0
@@ -265,6 +257,8 @@ while seen < strategy.closedtrades
                  (r >= 0 ? "+" : "") + str.tostring(r, "#.0#") + "R", xloc = xloc.bar_time,
                  style = label.style_label_left, size = size.tiny, textcolor = color.white,
                  color = r > 0.05 ? color.new(color.green, 15) : r < -0.05 ? color.new(color.red, 15) : color.new(color.gray, 15))
+        if strategy.closedtrades.exit_id(seen) == eid + "p"
+            partialHit.put(eid, true)
         a = nz(accR.get(eid)) + r * f
         b = nz(accF.get(eid)) + f
         accR.put(eid, a)
@@ -274,6 +268,24 @@ while seen < strategy.closedtrades
             nTr += 1
             nWin += a > 0 ? 1 : 0
     seen += 1
+
+// despues del parcial, el stop del resto pasa al precio de entrada (breakeven). El 70% se dio por cerrado
+// cuando su salida aparece entre las operaciones cerradas (o la operacion abierta ya es mas chica). La salida
+// del resto con el stop en la caja se cancela y se pone otra nueva en la entrada: no se modifica la vieja.
+if usePartial and strategy.opentrades > 0
+    for i = 0 to strategy.opentrades - 1
+        eid = strategy.opentrades.entry_id(i)
+        q0 = qtyById.get(eid)
+        smaller = not na(q0) and math.abs(strategy.opentrades.size(i)) < q0 - 1e-9
+        if (partialHit.contains(eid) or smaller) and not beDone.contains(eid)
+            ep = strategy.opentrades.entry_price(i)
+            strategy.cancel(eid + "r")
+            rt = runTgtById.get(eid)
+            strategy.exit(eid + "b", eid, stop = ep, limit = rt, comment_profit = na(rt) ? "breakeven" : "objetivo",
+                 comment_loss = "breakeven")
+            beDone.put(eid, true)
+            showStop := ep
+            showTgt := rt
 
 var table tb = table.new(position.bottom_right, 2, 9, bgcolor = color.new(color.black, 20), border_width = 1)
 cell(row, name, value) =>
