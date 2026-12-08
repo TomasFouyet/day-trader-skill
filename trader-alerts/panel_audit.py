@@ -124,6 +124,14 @@ def box_shares(positions, trades, orders, now_utc, days=10):
                 100.0 * (t.get("closed_qty") or 0) / q if q else 0, 100.0 * (q - (t.get("closed_qty") or 0)) / q if q else 0,
                 ", ".join("%s %.0f%%" % (x.get("kind"), 100.0 * (x.get("qty") or 0) / q if q else 0)
                           for x in t.get("exits") or []) or "ninguna"))
+            for o in orders:
+                c = o.get("client_order_id") or ""
+                if not c.startswith(t["id"] + "-") or c.endswith("-in"):
+                    continue
+                for x in [o] + [dict(leg, client_order_id=c + "-leg") for leg in o.get("legs") or []]:
+                    lines.append("        orden %s: %s %s %s, pedida %.0f%%, llena %.0f%%" % (
+                        _kind(x.get("client_order_id")).split(" ", 2)[-1], x.get("side"), x.get("type"), x.get("status"),
+                        100.0 * (_f(x.get("qty")) or 0) / q if q else 0, 100.0 * (_f(x.get("filled_qty")) or 0) / q if q else 0))
         for o in orders:
             if str(o.get("symbol") or "").upper() != s or (o.get("client_order_id") or "").startswith("orb-"):
                 continue
