@@ -85,7 +85,15 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
+      # GitHub's Pages API sometimes answers 502 for a moment: one more try a minute later instead of a red run
       - id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Esperar un minuto si GitHub fallo
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
