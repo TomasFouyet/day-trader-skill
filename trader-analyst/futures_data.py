@@ -192,6 +192,8 @@ def main(argv=None):
         stats = {"ok": 0, "fail": 0, "t": time.time()}
 
         def one(d):
+            if stats["fail"] >= 30 and stats["fail"] > stats["ok"]:
+                return d, None                       # the feed is not answering: stop asking (see the counts)
             try:
                 r = day_file(inst, d, a.cache)
                 stats["ok"] += 1
