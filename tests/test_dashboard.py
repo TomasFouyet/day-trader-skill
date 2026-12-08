@@ -97,6 +97,36 @@ class Trades(unittest.TestCase):
         self.assertEqual(sorted(x["kind"] for x in t["exits"]), ["run-be", "tp"])   # what the site names each exit
         self.assertEqual((t["tp_price"], t["tp_status"], t["stops_now"]), (None, "filled", []))
 
+    def test_a_trim_cancelled_after_a_partial_fill_still_counts(self):
+        # the size trim: an immediate-or-cancel limit that sold 30 of 50 ends "canceled"; the exits put back
+        # (b1300) then stopped the other 70 out. Nothing is left: the trade is closed, with all 100 counted
+        orders = [
+            {"client_order_id": "orb-DIA-20261203-in", "status": "filled", "side": "buy", "filled_avg_price": "500.00",
+             "filled_qty": "100", "qty": "100", "filled_at": "2026-12-03T15:10:00Z"},
+            {"client_order_id": "orb-DIA-20261203-tp", "status": "canceled", "side": "sell", "type": "limit",
+             "limit_price": "503.40", "qty": "70", "filled_qty": "0",
+             "legs": [{"status": "canceled", "type": "stop", "stop_price": "498.00", "side": "sell", "qty": "70"}]},
+            {"client_order_id": "orb-DIA-20261203-run", "status": "canceled", "side": "sell", "type": "stop",
+             "stop_price": "498.00", "qty": "30", "filled_qty": "0"},
+            {"client_order_id": "orb-DIA-20261203-trim1300", "status": "canceled", "side": "sell", "type": "limit",
+             "qty": "50", "filled_qty": "30", "filled_avg_price": "500.20", "filled_at": None,
+             "canceled_at": "2026-12-03T18:00:02Z", "updated_at": "2026-12-03T18:00:02Z"},
+            {"client_order_id": "orb-DIA-20261203-b1300-tp", "status": "canceled", "side": "sell", "type": "limit",
+             "limit_price": "503.40", "qty": "49", "filled_qty": "0", "submitted_at": "2026-12-03T18:00:05Z",
+             "legs": [{"status": "filled", "type": "stop", "stop_price": "498.00", "side": "sell", "qty": "49",
+                       "filled_qty": "49", "filled_avg_price": "498.00", "filled_at": "2026-12-04T20:03:00Z"}]},
+            {"client_order_id": "orb-DIA-20261203-run-b1300", "status": "filled", "side": "sell", "type": "stop",
+             "stop_price": "498.00", "qty": "21", "filled_qty": "21", "filled_avg_price": "498.00",
+             "filled_at": "2026-12-04T20:03:00Z"},
+        ]
+        t, = dash.trades_from_orders(orders)
+        self.assertFalse(t["open"])
+        self.assertEqual(t["closed_qty"], 100)
+        self.assertAlmostEqual(t["realized_R"], round((30 * 0.2 - 70 * 2.0) / (100 * 2.0), 3), places=3)
+        self.assertEqual(t["closed_at"], "2026-12-04T20:03:00Z")
+        trim, = [x for x in t["exits"] if x["kind"] == "trim1300"]
+        self.assertEqual(trim["time"], "2026-12-03T18:00:02Z")
+
     def test_r_uses_the_first_stop_not_a_moved_one(self):
         orders = [   # newest first, as Alpaca lists them
             {"client_order_id": "orb-QQQ-20261119-run-m1050", "status": "filled", "side": "buy", "type": "stop",

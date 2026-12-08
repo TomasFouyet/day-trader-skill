@@ -1008,7 +1008,10 @@ def trades_from_orders(orders):
                        and px and abs(_f(o.get("stop_price")) - px) > 0.005],
                       key=lambda o: o.get("submitted_at") or o.get("created_at") or "")
         stop = _f(first_run.get("stop_price")) if first_run else (_f(olds[0].get("stop_price")) if olds else None)
-        exits = [o for o in os_ if o is not entry and o.get("status") == "filled"]
+        # every order that sold shares counts, also one cancelled after a partial fill (a trim's immediate-or-
+        # cancel limit ends "canceled" with shares filled); a "replaced" order's fills go on in its new copy
+        exits = [o for o in os_ if o is not entry and (_f(o.get("filled_qty")) or 0) > 0 and o.get("status") != "replaced"
+                 and o.get("side") != entry.get("side")]
         out_qty = sum(_f(o.get("filled_qty")) or 0 for o in exits)
         pnl = sum(((_f(o.get("filled_avg_price")) or 0) - px) * side * (_f(o.get("filled_qty")) or 0) for o in exits)
         risk = abs(px - stop) * qty if (stop and px and qty) else None
@@ -1027,7 +1030,9 @@ def trades_from_orders(orders):
             "realized_pnl": round(pnl, 2), "realized_R": round(pnl / risk, 3) if risk else None,
             "tp_price": _f((tp or {}).get("limit_price")), "tp_status": (tp or {}).get("status"),
             "stops_now": sorted(live_stops, key=lambda x: x["price"] * side),
-            "exits": [{"time": o.get("filled_at"), "qty": _f(o.get("filled_qty")), "price": _f(o.get("filled_avg_price")),
+            "closed_at": max([o.get("filled_at") or o.get("updated_at") or "" for o in exits] or [""]) or None,
+            "exits": [{"time": o.get("filled_at") or o.get("canceled_at") or o.get("updated_at"),
+                       "qty": _f(o.get("filled_qty")), "price": _f(o.get("filled_avg_price")),
                        "kind": (o.get("client_order_id") or "").split("-", 3)[-1]} for o in exits]})
     return trades
 

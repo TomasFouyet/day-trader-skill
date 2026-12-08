@@ -97,7 +97,9 @@ function renderPrivate(p) {
   $("#lock").hidden = true;
   privateFreshness();
   const a = p.account || {};
-  const closed = p.trades.filter((t) => !t.open && t.realized_R != null);
+  // in the order they finished (the last exit), so the R curve runs forward in time
+  const closed = p.trades.filter((t) => !t.open && t.realized_R != null)
+    .sort((a, b) => String(a.closed_at || a.day).localeCompare(String(b.closed_at || b.day)));
   // R already in the pocket: closed trades and the parts of open ones (the 70% at 1.7R)
   const banked = p.trades.filter((t) => t.realized_R != null && (t.exits || []).length);
   const totalR = banked.reduce((s, t) => s + t.realized_R, 0);
@@ -152,13 +154,16 @@ function renderPrivate(p) {
   closed.slice().reverse().forEach((t) => cb.append(row([t.day, t.symbol, t.side, fmt.px(t.entry), fmt.px(t.stop),
     t.partial_done ? "sí" : "no", [fmt.money(t.realized_pnl), cls(t.realized_pnl)], [fmt.r(t.realized_R, 2), cls(t.realized_R)]])));
   const eh = p.equity_history || {};
-  if ((eh.equity || []).length) lineChart($("#equity-chart"), [{ name: "capital", color: css("--accent"), values: eh.equity }],
-    { xlabels: eh.t.map((s) => new Date(s * 1000).toISOString().slice(5, 10)), yfmt: (v) => "$" + (v / 1000).toFixed(1) + "k", label: "Capital de la cuenta paper" });
+  // from the day the account had money (Alpaca reports the days before it was funded as 0)
+  const e0 = Math.max(0, (eh.equity || []).findIndex((v) => v > 0));
+  const eqv = (eh.equity || []).slice(e0), eqt = (eh.t || []).slice(e0);
+  if (eqv.length) lineChart($("#equity-chart"), [{ name: "capital", color: css("--accent"), values: eqv }],
+    { xlabels: eqt.map((s) => new Date(s * 1000).toISOString().slice(5, 10)), yfmt: (v) => "$" + (v / 1000).toFixed(1) + "k", label: "Capital de la cuenta paper" });
   else $("#equity-chart").replaceChildren(el("p", { class: "muted", text: "Sin historial todavía." }));
   if (closed.length) {
     let c = 0; const cum = closed.map((t) => (c += t.realized_R));
     lineChart($("#r-chart"), [{ name: "R acumulado", color: css("--accent"), values: [0].concat(cum) }],
-      { xlabels: ["inicio"].concat(closed.map((t) => t.day.slice(5))), yfmt: (v) => fmt.r(v, 1), zero: true, label: "R acumulado de las operaciones cerradas" });
+      { xlabels: ["inicio"].concat(closed.map((t) => String(t.closed_at || t.day).slice(5, 10))), yfmt: (v) => fmt.r(v, 1), zero: true, label: "R acumulado de las operaciones cerradas" });
   } else $("#r-chart").replaceChildren(el("p", { class: "muted", text: "Se dibuja con la primera operación cerrada." }));
   const notes = $("#notes"); notes.replaceChildren();
   const days = Object.keys(p.notes || {}).sort().reverse().slice(0, 5);
@@ -179,6 +184,11 @@ function exitKind(k) {
   if (/^man/.test(k)) return "cierre manual";
   if (/^run-m/.test(k)) return "stop movido a mano";
   if (/^run-t/.test(k)) return "stop en la caja anterior";
+  if (/^trim/.test(k)) return "recorte por tamaño";
+  if (/^b\d+-tp-leg$/.test(k)) return EXIT_KIND["tp-leg"];   // the exits put back after a trim (bHHMM-...)
+  if (/^b\d+-tp$/.test(k)) return EXIT_KIND.tp;
+  if (/^run-b\d/.test(k)) return EXIT_KIND.run;
+  if (/^run-x/.test(k)) return "stop (acciones sin stop)";
   return k === "close" ? "cierre" : k || "salida";
 }
 const tv = { chart: null, series: null, lines: [], pick: null, shown: null, history: null, loading: null };
