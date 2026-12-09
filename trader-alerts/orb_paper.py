@@ -55,7 +55,7 @@ STRATEGY = {
     "max_days": 20,                   # trading days a trade may stay open
     "grace_minutes": 10,              # a signal older than this at the pass is skipped for the day
     "trail_prev_box": True,           # after the 70%, the rest's stop follows the previous session's box edge
-    "block_after_loss": True,         # a stop at a loss today (also of an earlier day's trade) ends the day for the index
+    "block_after_loss": False,        # True: a stop at a loss today (also of an earlier day's trade) ends the day for the index
     "trim_oversized": True,           # a position above ORB_MAX_NOTIONAL_PCT is cut down to it, before the 70%,
     "trim_cost_pct": 0.01,            #   once the price pays these costs (% per side) plus trim_min_r of profit
     "trim_min_r": 0.05,

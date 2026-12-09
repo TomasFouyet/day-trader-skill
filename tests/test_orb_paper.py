@@ -654,12 +654,25 @@ class LossDay(Base):
     def entered(self):
         return [b for b in self.fake.posts() if b.get("client_order_id") == "orb-QQQ-20261118-in"]
 
-    def test_a_losing_stop_today_ends_the_day(self):
+    def test_a_losing_stop_today_ends_the_day_when_the_rule_is_on(self):
         self.prior("98.50")
         self.assertTrue(orb.stopped_at_loss_today(self.acct, "QQQ", DAY))
-        ev = self.run_at("10:16", {"10:10": (100, 102.5, 100, 102)})
+        old = orb.STRATEGY["block_after_loss"]
+        orb.STRATEGY["block_after_loss"] = True
+        try:
+            ev = self.run_at("10:16", {"10:10": (100, 102.5, 100, 102)})
+        finally:
+            orb.STRATEGY["block_after_loss"] = old
         self.assertFalse(self.entered())
         self.assertTrue(any("no opera mas" in t for _, t in ev))
+
+    def test_the_rule_is_off_live(self):
+        # turned off by hand (12-09): after a losing stop of an earlier trade, today's breakout still trades
+        self.assertFalse(orb.STRATEGY["block_after_loss"])
+        self.prior("98.50")
+        ev = self.run_at("10:16", {"10:10": (100, 102.5, 100, 102)})
+        self.assertTrue(self.entered())
+        self.assertFalse(any("no opera mas" in t for _, t in ev))
 
     def test_a_breakeven_stop_does_not(self):
         self.prior("99.98")
