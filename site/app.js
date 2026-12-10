@@ -100,6 +100,19 @@ function staleNote(iso) {
   const session = d >= 1 && d <= 5 && h >= 9.5 && h < 16.25;
   return session && min > 30 ? " · ⚠ DATOS ATRASADOS: el panel no se esta publicando, las operaciones de ahora pueden no aparecer" : "";
 }
+// what is left of a trade: the whole entry, or what the 70%, a trim or a manual close already took
+function positionText(t) {
+  const q = t.qty || 0, out = t.closed_qty || 0;
+  const left = q ? Math.round(100 * (q - out) / q) : 100;
+  const kinds = (t.exits || []).map((x) => x.kind || "");
+  if (!out) return "completa (100 %)";
+  const parts = [];
+  if (t.partial_done) parts.push("70 % cobrado");
+  if (kinds.some((k) => /^trim/.test(k))) parts.push("recortada");
+  if (kinds.some((k) => /^man/.test(k))) parts.push("cierre parcial a mano");
+  if (!parts.length) parts.push("parte cerrada");
+  return parts.join(" · ") + " · queda " + left + " %";
+}
 function renderPrivate(p) {
   $("#trades-body").hidden = false;
   $("#lock").hidden = true;
@@ -140,8 +153,13 @@ function renderPrivate(p) {
     const see = el("button", { class: "btn small", type: "button", text: "Ver" });
     see.addEventListener("click", () => { showTrade(t.id); $("#trade-view").scrollIntoView({ behavior: "smooth", block: "start" }); });
     const got = (t.exits || []).length ? [fmt.r(t.realized_R, 2), cls(t.realized_R)] : "-";
-    ob.append(row([t.symbol, t.side, fmt.px(t.entry), fmt.px(t.stop), fmt.px(t.last),
-      [fmt.r(t.unrealized_R), cls(t.unrealized_R)], t.partial_done ? "cobrado" : "pendiente", got, String(days),
+    // the stop in force now (after the 70% it is the entry, or the previous box), the first one if none is listed
+    const stops = (t.stops_now || []).map((x) => x.price).filter((x) => x != null);
+    const stopNow = stops.length ? stops.reduce((a, b) => ((b - a) * t.dir > 0 ? b : a)) : t.stop;
+    const stopTxt = Math.abs(stopNow - t.stop) < 0.005 ? fmt.px(stopNow)
+      : fmt.px(stopNow) + (Math.abs(stopNow - t.entry) < 0.005 ? " (entrada)" : " (movido)");
+    ob.append(row([t.symbol, t.side, fmt.px(t.entry), stopTxt, fmt.px(t.last),
+      [fmt.r(t.unrealized_R), cls(t.unrealized_R)], positionText(t), got, String(days),
       el("span", { class: "acts" }, see, btn)]));
   });
   // every exit that filled, open trades included
