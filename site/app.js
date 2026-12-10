@@ -90,7 +90,15 @@ function ageText(iso) {
 function privateFreshness() {
   if (!state.priv) return;
   $("#priv-updated").textContent = ageText(state.priv.updated) + (live.on && live.last ? " · precios y R en vivo" : " · se revisa cada minuto") +
-    (state.privErr ? " · NO SE PUDO ACTUALIZAR (" + state.privErr + "): toca Actualizar" : "");
+    (state.privErr ? " · NO SE PUDO ACTUALIZAR (" + state.privErr + "): toca Actualizar" : "") + staleNote(state.priv.updated);
+}
+// the account is read every 5 minutes while the bot runs: much older than that, the publication is stuck
+function staleNote(iso) {
+  if (!iso) return "";
+  const min = (Date.now() - new Date(iso).getTime()) / 60000;
+  const now = new Date(nyWall(new Date()) * 1000), d = now.getUTCDay(), h = now.getUTCHours() + now.getUTCMinutes() / 60;
+  const session = d >= 1 && d <= 5 && h >= 9.5 && h < 16.25;
+  return session && min > 30 ? " · ⚠ DATOS ATRASADOS: el panel no se esta publicando, las operaciones de ahora pueden no aparecer" : "";
 }
 function renderPrivate(p) {
   $("#trades-body").hidden = false;
