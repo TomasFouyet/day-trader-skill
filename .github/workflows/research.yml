@@ -13,7 +13,7 @@ on:
       study:
         description: "Estudio a correr"
         type: choice
-        options: ["resultados", "sweep", "caja", "validar-caja", "optimizar-caja", "filtros-caja", "entradas-caja", "capas-caja", "zcoin-caja", "perdidas-caja", "tiempo-caja", "divergencias-caja", "cortos1r-caja", "reel-caja", "reel-futuros"]
+        options: ["resultados", "sweep", "caja", "validar-caja", "optimizar-caja", "filtros-caja", "entradas-caja", "capas-caja", "zcoin-caja", "perdidas-caja", "tiempo-caja", "divergencias-caja", "cortos1r-caja", "reel-caja", "reel-futuros", "invertir-caja"]
         default: "resultados"
       sweep_args:
         description: "Opciones del estudio sweep (por ejemplo: --target 2 --shorts --interval 1h)"
@@ -83,6 +83,10 @@ jobs:
           fi
           if [ "$STUDY" = "reel-caja" ]; then
             python3 trader-analyst/orb_reel.py $CAJA_ARGS
+            exit $?
+          fi
+          if [ "$STUDY" = "invertir-caja" ]; then
+            python3 trader-analyst/orb_flip.py $CAJA_ARGS
             exit $?
           fi
           if [ "$STUDY" = "cortos1r-caja" ]; then
