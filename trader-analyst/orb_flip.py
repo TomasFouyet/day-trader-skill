@@ -157,6 +157,7 @@ def run_variant(data, mode, cost):
             for t in run_mode(d["bars"], dict(LIVE), d["ema"], pbox, mode):
                 t["sym"] = sym
                 t["net"] = validate.net_r(t["R"], t["risk_pct"], cost)
+                t["same_day_stop"] = t["R"] < -0.1 and t["exit_time"][:10] == t["day"]
                 if "flip_from" in t:
                     t["net_was"] = validate.net_r(t["flip_from"]["R"], t["risk_pct"], cost)
                 t.pop("_i", None)
@@ -227,8 +228,8 @@ def main(argv=None):
     ts = runs[PRE]
     cut = [t for t in ts if "flip_from" in t]
     new = [t for t in ts if t.get("flip")]
-    for label, grp in (("con el 70%% ya cobrado", [t for t in cut if t["flip_from"]["took"]]),
-                       ("sin el 70%% cobrado", [t for t in cut if not t["flip_from"]["took"]])):
+    for label, grp in (("con el 70% ya cobrado", [t for t in cut if t["flip_from"]["took"]]),
+                       ("sin el 70% cobrado", [t for t in cut if not t["flip_from"]["took"]])):
         if grp:
             was, now = sum(t["net_was"] for t in grp), sum(t["net"] for t in grp)
             print("   vieja %-22s %4d: si se dejaba %+7.1f R, cerrada al confirmar %+7.1f R (%+.1f)" % (
