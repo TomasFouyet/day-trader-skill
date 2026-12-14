@@ -131,7 +131,12 @@ def main(argv=None):
     ap.add_argument("--offline", metavar="DIR")
     ap.add_argument("--discovery", type=float, default=0.6)
     ap.add_argument("--top", type=int, default=10)
+    ap.add_argument("--since", help="only bars from this day (YYYY-MM-DD)")
+    ap.add_argument("--until", help="only bars before this day (YYYY-MM-DD): an earlier period, out of sample")
+    ap.add_argument("--groups", help="fixed groups chosen beforehand, 'name=AAA,BBB;other=CCC,DDD': pooled results")
     a = ap.parse_args(argv)
+    since = datetime.date.fromisoformat(a.since) if a.since else None
+    until = datetime.date.fromisoformat(a.until) if a.until else None
     t0 = time.time()
     syms = [s.strip().upper() for s in a.symbols.split(",")] if a.symbols else [s for v in SECTORS.values() for s in v]
     res, mret, split, first, last = {}, None, None, None, None
@@ -141,6 +146,13 @@ def main(argv=None):
             print("  %s: sin datos" % sym, file=sys.stderr)
             continue
         bars, ema = data[sym]["bars"], data[sym]["ema"]
+        if since or until:
+            bars = [b for b in bars if (since is None or b["t"].date() >= since)
+                    and (until is None or b["t"].date() < until)]
+            if len(bars) < 2000:
+                print("  %s: sin datos en el periodo" % sym, file=sys.stderr)
+                continue
+            ema = orb.ema_15m(bars)
         closes = daily_closes(bars)
         if sym == REF[0]:
             ds = sorted(closes)
@@ -226,6 +238,25 @@ def main(argv=None):
                       ("las que menos", by_c[-third:])):
         xs = [t["net"] for s in grp for t in res[s]["_ts"]]
         print("   %-38s (corr %.2f a %.2f): %s" % (name, res[grp[-1]]["corr"], res[grp[0]]["corr"], cell(summary(xs))))
+
+    if a.groups:
+        print("\n5. Grupos fijados de antemano (sin mirar este periodo):")
+        for part in a.groups.split(";"):
+            if "=" not in part:
+                continue
+            name, lst = part.split("=", 1)
+            grp = [x.strip().upper() for x in lst.split(",") if x.strip()]
+            got = [x for x in grp if x in res]
+            out = []
+            for k in ("desc", "valid", "todo"):
+                xs = [t["net"] for x in got for t in res[x]["_ts"] if k == "todo" or (k == "desc") == (t["day"] < split)]
+                out.append(cell(summary(xs)))
+            lg = summary([t["net"] for x in got for t in res[x]["_ts"] if t["dir"] > 0])
+            sh = summary([t["net"] for x in got for t in res[x]["_ts"] if t["dir"] < 0])
+            print("   %-22s (%2d de %2d) | %s | %s | %s | largos %+.3f cortos %+.3f R/op" % (
+                name.strip()[:22], len(got), len(grp), out[0], out[1], out[2], lg["mean"], sh["mean"]))
+            pos = sum(1 for x in got if res[x]["todo"]["mean"] > 0)
+            print("      acciones positivas: %d de %d" % (pos, len(got)))
 
     for r in res.values():
         r.pop("_ts", None)
