@@ -150,6 +150,29 @@ class Box(unittest.TestCase):
         b = bars(moves=dict(BOX, **{"12:55": (100, 100, 97.5, 98)}), until="13:00")
         self.assertEqual(orb.first_signal(b, DAY, orb.box_of(b, DAY), ny(DAY, "13:01"))[1], -1)
 
+    def test_long_only_skips_a_close_below_and_takes_the_next_close_above(self):
+        b = bars(moves=dict(BOX, **{"10:05": (100, 100, 97.5, 98), "10:20": (100, 102.5, 100, 102)}), until="10:30")
+        box = orb.box_of(b, DAY)
+        self.assertEqual(orb.first_signal(b, DAY, box, ny(DAY, "10:31"))[1], -1)
+        os.environ["ORB_SIDES"] = "long"
+        try:
+            bar, d = orb.first_signal(b, DAY, box, ny(DAY, "10:31"))
+        finally:
+            os.environ.pop("ORB_SIDES", None)
+        self.assertEqual((bar["t"].strftime("%H:%M"), d), ("10:20", 1))
+
+    def test_sides_and_title_settings(self):
+        self.assertEqual(orb.sides(), {1, -1})
+        os.environ["ORB_SIDES"] = "long"
+        os.environ["ORB_LABEL"] = "Caja acciones"
+        try:
+            self.assertEqual(orb.sides(), {1})
+            self.assertEqual(orb.title("Caja 09:00"), "Caja acciones")
+        finally:
+            os.environ.pop("ORB_SIDES", None)
+            os.environ.pop("ORB_LABEL", None)
+        self.assertEqual(orb.title("Caja 09:00"), "Caja 09:00")
+
     def test_box_needs_bars(self):
         b = [x for x in bars(moves=BOX) if x["t"].time() >= datetime.time(9, 50)]
         self.assertIsNone(orb.box_of(b, DAY))

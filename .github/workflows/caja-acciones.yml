@@ -1,0 +1,106 @@
+# Prueba en paper: la caja 09:00-10:00 en 18 acciones que se mueven con el mercado, SOLO LARGOS, en una cuenta
+# paper de Alpaca APARTE (simulada: sin dinero real), al lado del bot de los ETF (caja-diaria.yml).
+#
+# Es el mismo programa (trader-alerts/orb_paper.py) con otra configuracion:
+#   ORB_SYMBOLS  las 18 acciones del estudio (trader-analyst/orb_stocks.py y orb_portfolio.py)
+#   ORB_SIDES    long: una vela que cierra debajo de la caja no es senal
+#   ORB_STATE    su propio estado, en su propio cache
+#   ORB_LABEL    sus mensajes de Telegram dicen "Caja acciones"
+#
+# Usa OTRA cuenta paper porque el swing opera acciones (AAPL y otras) en la cuenta de siempre: en la misma
+# cuenta las posiciones se mezclarian. Mientras falten los Secrets ALPACA_STOCKS_API_KEY_ID y
+# ALPACA_STOCKS_API_SECRET_KEY (las llaves de esa segunda cuenta paper) cada pasada termina sin hacer nada.
+# Solo coloca ordenes con la Variable PAPER_TRADING=true, y solo en paper-api.alpaca.markets.
+#
+# Riesgo por operacion: la Variable ORB_STOCKS_RISK_PCT (sin ella, 0,25 % del capital, como en el estudio).
+
+name: Caja acciones (paper, prueba)
+
+on:
+  schedule:
+    - cron: "*/5 13-21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Solo mostrar lo que haria, sin ordenes"
+        type: boolean
+        default: false
+      report:
+        description: "Mandar el resumen de las operaciones abiertas a Telegram"
+        type: boolean
+        default: false
+      posiciones:
+        description: "revisar = cuantos R asegura cada stop (no opera); reparar = poner las salidas que falten segun la regla"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.posiciones != '') && 'orb-stocks-audit' || 'orb-stocks' }}
+  cancel-in-progress: false
+
+jobs:
+  pass:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200      # the watcher (10:00-13:05 New York) stays up; a normal pass takes seconds
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restaurar estado (cache privado)
+        uses: actions/cache/restore@v4
+        with:
+          path: trader/state
+          key: orb-stocks-state-${{ github.run_id }}
+          restore-keys: orb-stocks-state-
+
+      - name: Una pasada (solo cuenta paper aparte, nada real)
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_STOCKS_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_STOCKS_API_SECRET_KEY }}
+          PAPER_TRADING: ${{ vars.PAPER_TRADING || secrets.PAPER_TRADING }}
+          ORB_RISK_PCT: ${{ vars.ORB_STOCKS_RISK_PCT || '0.25' }}
+          ORB_SYMBOLS: "GOOGL,META,TSLA,AMZN,MS,GS,CAT,MU,AVGO,MSFT,INTC,AMD,NVDA,ORCL,QCOM,AAPL,CSCO,TXN"
+          ORB_SIDES: long
+          ORB_STATE: trader/state/orb_stocks.json
+          ORB_LABEL: "Caja acciones (solo largos)"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          REPORT: ${{ github.event_name == 'workflow_dispatch' && inputs.report }}
+          POSICIONES: ${{ github.event_name == 'workflow_dispatch' && inputs.posiciones || '' }}
+        run: |
+          mkdir -p trader/state
+          if [ -z "$ALPACA_API_KEY_ID" ] || [ -z "$ALPACA_API_SECRET_KEY" ]; then
+            echo "Faltan los Secrets ALPACA_STOCKS_API_KEY_ID y ALPACA_STOCKS_API_SECRET_KEY (la segunda cuenta paper): no se hace nada."
+            exit 0
+          fi
+          if [ -n "$POSICIONES" ] && [ "$POSICIONES" != "false" ]; then
+            if [ "$POSICIONES" = "revisar" ]; then
+              python3 trader-alerts/orb_paper.py stops --telegram
+            else
+              python3 trader-alerts/orb_paper.py close --which "$POSICIONES" --telegram
+            fi
+            exit $?
+          fi
+          if [ "$REPORT" = "true" ]; then
+            python3 trader-alerts/orb_paper.py report --telegram
+            exit $?
+          fi
+          ARGS="--telegram"
+          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry-run"; fi
+          NOW=$(TZ=America/New_York date +%H%M)
+          if (( 10#$NOW >= 950 && 10#$NOW < 1250 )); then ARGS="$ARGS --watch-until 13:05"; fi
+          python3 trader-alerts/orb_paper.py run $ARGS
+
+      - name: Guardar estado (cache privado)
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: trader/state
+          key: orb-stocks-state-${{ github.run_id }}

@@ -45,7 +45,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-STATE = "trader/state/orb_paper.json"
+STATE = os.environ.get("ORB_STATE") or "trader/state/orb_paper.json"   # ORB_STATE: a second bot keeps its own
 
 STRATEGY = {
     "symbols": ["QQQ", "SPY", "DIA", "IWM"],
@@ -135,6 +135,17 @@ def symbols():
     return [s.strip().upper() for s in raw.split(",") if s.strip()] if raw else list(STRATEGY["symbols"])
 
 
+def sides():
+    """The sides this bot trades (ORB_SIDES: both, the default, or long / short). -> set of directions."""
+    raw = str(os.environ.get("ORB_SIDES") or "both").strip().lower()
+    return {1} if raw in ("long", "largos") else {-1} if raw in ("short", "cortos") else {1, -1}
+
+
+def title(default):
+    """The name in the Telegram messages: ORB_LABEL tells a second bot apart."""
+    return os.environ.get("ORB_LABEL") or default
+
+
 # ---------------------------------------------------------------- bars and the box
 
 def ny_bars(raw):
@@ -165,15 +176,16 @@ def first_signal(bars, day, box, now_et, since=None, s=STRATEGY):
     if since:                                       # the bar that was forming when the earlier trade closed counts
         start = max(start, (datetime.datetime.combine(day, since) - datetime.timedelta(minutes=5)).time())
     last = _hm(s["last_entry"])
+    allow = sides()                                 # long only: a close below the box is not a signal
     for b in bars:
         t = b["t"]
         if t.date() != day or t.time() < start or t.time() > last:
             continue
         if t + datetime.timedelta(minutes=5) > now_et:
             break                                   # still forming
-        if b["c"] > hi:
+        if b["c"] > hi and 1 in allow:
             return b, 1
-        if b["c"] < lo:
+        if b["c"] < lo and -1 in allow:
             return b, -1
     return None
 
@@ -943,7 +955,7 @@ def day_lines(acct, now_utc, bars_by_sym, state=None):
 def status_text(acct, now_utc, bars_by_sym):
     now_et = scan.to_eastern(now_utc)
     day = now_et.date()
-    lines = ["<b>Caja 09:00-10:00 (paper)</b> %s %s NY" % (day.isoformat(), now_et.strftime("%H:%M"))]
+    lines = ["<b>%s (paper)</b> %s %s NY" % (title("Caja 09:00-10:00"), day.isoformat(), now_et.strftime("%H:%M"))]
     positions = acct.positions()
     for sym in symbols():
         bars = bars_by_sym.get(sym) or []
@@ -966,7 +978,7 @@ def status_text(acct, now_utc, bars_by_sym):
 
 def events_text(now_utc, events):
     now_et = scan.to_eastern(now_utc)
-    return "<b>Caja 09:00 (paper)</b> %s NY\n%s" % (now_et.strftime("%Y-%m-%d %H:%M"),
+    return "<b>%s (paper)</b> %s NY\n%s" % (title("Caja 09:00"), now_et.strftime("%Y-%m-%d %H:%M"),
                                                    "\n".join("%s: %s" % e for e in events))
 
 
@@ -1077,7 +1089,7 @@ def report_text(acct, now_utc):
     trades = trades_from_orders(acct.orders("all", None, 500))
     positions = acct.positions()
     open_orders = acct.orders("open", None, 200)
-    lines = ["\U0001F319 <b>Caja 09:00 \u00b7 cierre %s</b> (paper, Alpaca)" % day.strftime("%d-%m"), ""]
+    lines = ["\U0001F319 <b>%s \u00b7 cierre %s</b> (paper, Alpaca)" % (title("Caja 09:00"), day.strftime("%d-%m")), ""]
     fresh = [t for t in trades if t["day"] == day.isoformat()]
     if fresh:
         lines.append("<b>Entradas de hoy (%d)</b>" % len(fresh))
