@@ -39,3 +39,12 @@ Solo se prueban las tres primeras, sin cruces. Las demás quedan pendientes de u
 - White Reality Check con 5.000 réplicas sobre 9 reglas × 2 modelos × 2 vistas, 36 contrastes simultáneos por período. El p global evalúa el máximo. Para cada centro se calcula además un p ajustado por el máximo t de la familia con bloques circulares de tres meses y los mismos sorteos para todos. Las tablas por lado e índice son descriptivas. El ajuste cubre este estudio, no toda la investigación previa del repositorio.
 - Para superar los criterios, el centro y ambos vecinos deben mejorar el total en los dos tramos, vistas y modelos. El centro debe mejorar en los mismos tres o cuatro ETF, seguir positivo al quitar las cinco mejores contribuciones individuales y, por separado, las cinco mejores jornadas de contribución. Se exige p ajustado menor a 0,05 en validación en las cuatro comparaciones del centro. No se selecciona un vecino ganador ni se ajustan parámetros con la validación.
 - Ya se conocen resultados agregados de esta década. Incluso si una prueba pasa, corresponde contrastarla con un período futuro independiente en paper antes de adoptar cambios.
+
+## Correcciones posteriores y resultados
+
+Los resultados y la auditoría están en `orb_context_results.md`. Cambios respecto del protocolo original, todos declarados:
+- **Vista exploratoria `libre-largos`:** en la simulación completa, un corto rechazado terminaba el día y también eliminaba los largos posteriores. La vista nueva lo corrige y amplía la familia a 48 contrastes.
+- **Referencias fuera de la familia:** sin trailing, y el trailing revisado en cada pasada como el bot.
+- **Descomposición de las cuatro diferencias de ejecución.**
+- **Métricas que faltaban.**
+- **Etapa de cartera con curva marcada a mercado.**
