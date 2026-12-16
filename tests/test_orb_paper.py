@@ -984,11 +984,14 @@ class ExtraShares(Base):
 
 
 class TrailPrevBox(Base):
-    """After the 70%, the rest's stop follows the previous session's box edge, only closer to the price."""
+    """With trail_prev_box on, after the 70% the rest's stop follows the previous session's box edge, only
+    closer to the price. Off (the default), it stays at breakeven."""
     PREV = datetime.date(2026, 11, 17)
 
     def setUp(self):
         Base.setUp(self)
+        self.old_trail = orb.STRATEGY["trail_prev_box"]
+        orb.STRATEGY["trail_prev_box"] = True
         day = "20261116"
         self.fake.orders.update({
             "e": {"id": "e", "n": 1, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-in" % day, "status": "filled",
@@ -998,6 +1001,17 @@ class TrailPrevBox(Base):
             "r": {"id": "r", "n": 3, "symbol": "QQQ", "client_order_id": "orb-QQQ-%s-run-be" % day, "status": "new",
                   "side": "sell", "type": "stop", "stop_price": "100.00", "qty": "3"}})
         self.fake.positions["QQQ"] = {"symbol": "QQQ", "qty": "3", "side": "long"}
+
+    def tearDown(self):
+        orb.STRATEGY["trail_prev_box"] = self.old_trail
+        Base.tearDown(self)
+
+    def test_off_by_default_the_rest_stays_at_breakeven(self):
+        self.assertFalse(self.old_trail)
+        orb.STRATEGY["trail_prev_box"] = False
+        orb.manage(self.acct, "QQQ", self.fake.positions["QQQ"], ny(DAY, "10:31"), [], False, {},
+                   self.bars_with_prev_box(103.0, 108.0))
+        self.assertFalse([1 for m, p_, b in self.fake.calls if m == "PATCH"])
 
     def bars_with_prev_box(self, low, last):
         prev = bars(self.PREV, {"09:00": (104, 106, low, 105)}, until="15:55", base=105)

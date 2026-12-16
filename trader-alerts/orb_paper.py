@@ -18,9 +18,9 @@ The strategy (STRATEGY below; the validation is in README section 13):
      while a trade on that symbol is still open.
   3. Entry at the market right after that bar closes. Stop at the other edge of the box.
   4. At 1.7R, 70% of the position is sold (an OCO order: that limit or the stop). The other 30% has its own
-     stop at the box edge, moved to the entry price (breakeven) once the 70% is out, and from then on each day
-     to the previous session's box edge (its low for a long, its high for a short) when that is closer to the
-     price (STRATEGY["trail_prev_box"]; a rule added by hand, not in the backtest). It has no target.
+     stop at the box edge, moved to the entry price (breakeven) once the 70% is out. It has no target.
+     (STRATEGY["trail_prev_box"], off: it would then trail that stop to the previous session's box edge. It was
+     a rule added by hand; the study in the research/orb-context branch found the rest at breakeven better.)
   5. A trade still open 20 trading days after the entry is closed at the market (after 15:30).
 
 Run it every 5 minutes on trading days from 09:55 to 16:05 New York (the workflow caja-diaria.yml, started by
@@ -54,7 +54,8 @@ STRATEGY = {
     "partial_r": 1.7, "partial_frac": 0.7,
     "max_days": 20,                   # trading days a trade may stay open
     "grace_minutes": 10,              # a signal older than this at the pass is skipped for the day
-    "trail_prev_box": True,           # after the 70%, the rest's stop follows the previous session's box edge
+    "trail_prev_box": False,          # True: after the 70%, the rest's stop follows the previous session's box
+                                      #   edge (off since 2026-12: worse than breakeven, research/orb-context)
     "block_after_loss": False,        # True: a stop at a loss today (also of an earlier day's trade) ends the day for the index
     "trim_oversized": True,           # a position above ORB_MAX_NOTIONAL_PCT is cut down to it, before the 70%,
     "trim_cost_pct": 0.01,            #   once the price pays these costs (% per side) plus trim_min_r of profit

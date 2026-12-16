@@ -12,9 +12,10 @@
 //  4. Al llegar a 1,7R se cierra el 70% y el stop del 30% restante pasa a la entrada (breakeven: el precio
 //     al que se entro, no el otro borde de la caja). El resto
 //     no tiene objetivo ("Objetivo" 1,7 = igual al parcial) y no se cierra a las 16:00.
-//     Desde entonces, una vez al dia (en la primera vela desde las 09:55), el stop del resto pasa al borde de la
-//     caja de la sesion anterior (el minimo en un largo, el maximo en un corto) si eso lo acerca y el precio
-//     ya esta del lado bueno de ese borde; nunca lo aleja (como trail_prev_box en orb_paper.py).
+//     Opcion apagada por defecto (como trail_prev_box en orb_paper.py): una vez al dia, desde las 09:55, el
+//     stop del resto pasa al borde de la caja de la sesion anterior (el minimo en un largo, el maximo en un
+//     corto) si eso lo acerca y el precio ya esta del lado bueno de ese borde. Se apago en 2026-12: con el
+//     resto en breakeven el resultado fue mejor (estudio en la rama research/orb-context).
 //  5. Lo que siga abierto a los 20 dias de mercado se cierra.
 //
 // Otras versiones probadas: caja 0900-1030 o 0900-0930, filtro EMA 50/200 de 15 minutos, entrada en el
@@ -49,7 +50,7 @@ allowStack = input.bool(false, "Permitir otra operacion con una ya abierta")
 usePartial = input.bool(true, "Cerrar un parcial y mover el stop a la entrada")
 partialR   = input.float(1.7, "Parcial a (R)", minval = 0.1, step = 0.1)
 partialPct = input.float(70, "Parcial (% de la posicion)", minval = 1, maxval = 99)
-trailPrev  = input.bool(true, "Tras el parcial, stop del resto al borde de la caja anterior (como el bot)")
+trailPrev  = input.bool(false, "Tras el parcial, stop del resto al borde de la caja anterior (apagado en el bot)")
 flatEod    = input.bool(false, "Cerrar a la hora de cierre si sigue abierta")
 flatH      = input.int(16, "Hora de cierre (NY)", minval = 0, maxval = 23)
 flatM      = input.int(0, "Minuto de cierre", minval = 0, maxval = 59)
