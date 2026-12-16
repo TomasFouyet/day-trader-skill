@@ -72,7 +72,14 @@ class Signals(unittest.TestCase):
     def test_no_second_chance_after_rejection(self):
         path = session(D, -1)
         path[4:] = session(D, 1)[4:]
-        self.assertEqual(run_path(path, [D])["libre", "sma-200"], [])
+        rows = run_path(path, [D])
+        self.assertEqual(rows["libre", "sma-200"], [])
+        # exploratory: the rejected short skips the shorts only, the later long of the base still counts
+        path.insert(5, bar(D, "10:10", 12))
+        rows = run_path(path, [D])
+        self.assertEqual(rows["libre", "sma-200"], [])
+        self.assertEqual([t["dir"] for t in rows[cx.EXPLORE, "sma-200"]], [1])
+        self.assertEqual([t["dir"] for t in rows[cx.EXPLORE, "previos-2"]], [1])
 
     def test_only_open_is_eligible_at_1300(self):
         bars = [bar(D, "12:55", 12), bar(D, "13:00", 13, 13, 11)]

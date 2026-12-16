@@ -34,6 +34,11 @@ GRID = {"sma": (180, 200, 220), "previos": (1, 2, 3), "margen": (0.25, 0.5, 0.75
 RULES = {f"{k}-{v}": (k, v) for k, values in GRID.items() for v in values}
 MODES = ("motor", "regular")
 VIEWS = ("pares", "libre")
+# Declared after the first results (exploratory, outside the pre-registered 36): in the free replay a rejected
+# short ends the day, so it also drops the later longs the base takes ("keep every long" in the hypothesis).
+# "libre-largos" keeps them: after a rejected short only the later shorts of that day are skipped.
+EXPLORE = "libre-largos"
+EXPLORE_RULES = [n for n, (k, _) in RULES.items() if k in ("sma", "previos")]
 LAST_BAR = dt.time(12, 55)
 HOLD = se.LIVE["hold_days"]
 
@@ -268,11 +273,13 @@ def symbol_runs(sym, raw, days, previous, boxes, first, bear, mode, pre=None, on
         raise DataError("Falta una sesion de entrada en " + sym)
     where = {d: k for k, d in enumerate(days)}
     plans = {"base": (("base", 0), True, False), **{n: (r, True, False) for n, r in RULES.items()},
-             **{("ref", n): v for n, v in REFS.items()}}
+             **{("ref", n): v for n, v in REFS.items()},
+             **{(EXPLORE, n): (RULES[n], True, False) for n in EXPLORE_RULES}}
     if only:
         plans = {"base": plans["base"]}
     busy = dict.fromkeys(plans, -1)
-    runs = {"base": [], **{(v, name): [] for v in VIEWS for name in RULES}, **{("ref", n): [] for n in REFS}}
+    runs = {"base": [], **{(v, name): [] for v in VIEWS for name in RULES}, **{("ref", n): [] for n in REFS},
+            **{(EXPLORE, n): [] for n in EXPLORE_RULES}}
     for pos, day in enumerate(days):
         if day not in boxes:
             continue
@@ -315,7 +322,19 @@ def symbol_runs(sym, raw, days, previous, boxes, first, bear, mode, pre=None, on
             return cache[key]
 
         for name, plan in plans.items():
-            i = next((i for i in signals if i > busy[name]), None)
+            later = [i for i in signals if i > busy[name]]
+            if isinstance(name, tuple) and name[0] == EXPLORE:
+                # a rejected short skips the day's shorts only: the first later long still counts
+                rejected, i = False, None
+                for k in later:
+                    short = bars[k]["c"] < lo
+                    if short and (rejected or not allow(plan[0], -1, bear[day], prior_shorts(first, sym, bars[k]["t"]))):
+                        rejected = True
+                        continue
+                    i = k
+                    break
+            else:
+                i = later[0] if later else None
             if i is None:
                 continue
             trade = take(i, plan)
@@ -472,7 +491,8 @@ def report_period(runs, label, days, boots):
     diffs, checks = {}, {}
     for mode in MODES:
         base_months = {}
-        keys = [(mode, "base", "base")] + [(mode, v, r) for v in VIEWS for r in RULES]
+        keys = ([(mode, "base", "base")] + [(mode, v, r) for v in VIEWS for r in RULES] +
+                [(mode, EXPLORE, r) for r in EXPLORE_RULES])
         for key in keys:
             rows = [t for t in runs[key] if days[0] <= t["day"] <= days[-1]]
             view, name = key[1:]
@@ -490,9 +510,14 @@ def report_period(runs, label, days, boots):
                         diffs[key] = delta
                         checks[key] = stability(rows, base)
                     print(row(mode, view, name, sym, side, metrics(sub, days, values), delta))
-    top, p, adjusted = inference(diffs, boots)
-    print(f"White RC {label} | {len(diffs)} contrastes | t max {top:.2f} p {p:.4f} | {boots} replicas")
+    pre = {k: v for k, v in diffs.items() if k[1] != EXPLORE}
+    top, p, adjusted = inference(pre, boots)
+    print(f"White RC {label} | {len(pre)} contrastes | t max {top:.2f} p {p:.4f} | {boots} replicas")
     print(f"White RC por bloques de 3 meses {label} | p {min(adjusted.values()):.4f} (el menor p ajustado)")
+    top2, p2, adjusted2 = inference(diffs, boots)
+    print(f"White RC {label} con los exploratorios | {len(diffs)} contrastes | t max {top2:.2f} p {p2:.4f} | "
+          f"bloques p {min(adjusted2.values()):.4f}")
+    adjusted = adjusted2    # the criteria use the family that includes the exploratory contrasts (stricter)
     print("modelo vista regla deltaR sin5operacionesR sin5diasR indicesPositivos pAjustadoBloques")
     results = {}
     for key, delta in diffs.items():
@@ -557,6 +582,23 @@ def passes(parts, family):
     return len(common) >= 3
 
 
+def passes_explore(parts, family):
+    """The same criteria for the exploratory free replay (pairs are the same as pre-registered)."""
+    names = [f"{family}-{v}" for v in GRID[family]]
+    common = set(SYMS)
+    for period in ("desc", "valid"):
+        for mode in MODES:
+            for view in ("pares", EXPLORE):
+                rows = [parts[period][mode, view, name] for name in names]
+                center = rows[1]
+                common &= center["pos"]
+                if not center["robust"] or any(row["delta"] <= 1e-9 for row in rows):
+                    return False
+                if period == "valid" and center["p"] >= 0.05:
+                    return False
+    return len(common) >= 3
+
+
 def report(runs, cal, boots):
     split = len(cal) * 3 // 5
     days = [d.isoformat() for d in cal]
@@ -579,11 +621,19 @@ def report(runs, cal, boots):
                 print(name, mode, view, changes, f"{parts['valid'][key]['p']:.4f}")
         print(f"Centro {family}-{GRID[family][1]} | " +
               ("supera criterios de investigacion" if passes(parts, family) else "sin evidencia robusta"))
+        if family in ("sma", "previos"):
+            for mode in MODES:
+                key = mode, EXPLORE, name
+                changes = " ".join(f"{parts[p][key]['delta']:+.2f}" for p in ("desc", "valid", "12m", "todo"))
+                print(name, mode, EXPLORE, changes, f"{parts['valid'][key]['p']:.4f}")
+            print(f"Centro {name} exploratorio ({EXPLORE}) | " +
+                  ("supera criterios" if passes_explore(parts, family) else "sin evidencia robusta"))
 
 
 PORTFOLIOS = (("actual", ("regular", "base", "base")),
               ("actual sin trailing (referencia)", ("regular", "ref", "sin-trail")),
               ("SMA200 para cortos", ("regular", "libre", "sma-200")),
+              ("SMA200 para cortos, sin perder largos (exploratorio)", ("regular", EXPLORE, "sma-200")),
               ("trailing con margen 0.5R", ("regular", "libre", "margen-0.5")),
               ("2 indices bajistas antes", ("regular", "libre", "previos-2")),
               ("actual, trailing en cada pasada (como el bot)", ("regular", "ref", "pasada")),
