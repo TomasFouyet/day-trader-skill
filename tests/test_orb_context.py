@@ -228,6 +228,9 @@ class Protocol(unittest.TestCase):
             return [t for t in trades if t["day"] < cal[3].isoformat()]
         for key in runs:
             self.assertEqual(discovery(runs[key]), discovery(other[key]))
+        # every execution variant is run once per index and period, like the base
+        for name in cx.EXEC:
+            self.assertEqual(len(runs["exec", name]), len(runs["motor", "base", "base"]))
         buf = io.StringIO()
         with redirect_stdout(buf):
             cx.report_period(runs, "desc", [d.isoformat() for d in cal], 5)

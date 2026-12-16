@@ -360,10 +360,10 @@ def simulate(data, cal, boxes, first, bear):
                 part = symbol_runs(sym, data[sym], days, prev, boxes[sym], first, bear, mode, pre)
                 for key, trades in part.items():
                     runs[(mode, "base", "base") if key == "base" else (mode, *key)].extend(trades)
-            for mode in EXEC:
-                for days in (cal[:split], cal[split:]):
-                    part = symbol_runs(sym, data[sym], days, prev, boxes[sym], first, bear, mode, pre, only=True)
-                    runs["exec", mode].extend(part["base"])
+        for mode in EXEC:
+            for days in (cal[:split], cal[split:]):
+                part = symbol_runs(sym, data[sym], days, prev, boxes[sym], first, bear, mode, pre, only=True)
+                runs["exec", mode].extend(part["base"])
     return runs
 
 
