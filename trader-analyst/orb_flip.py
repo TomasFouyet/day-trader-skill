@@ -5,8 +5,8 @@ turn around (what the "invertir" command does by hand), instead of keeping it an
     python3 trader-analyst/orb_flip.py --symbols QQQ,SPY,IWM,DIA --days 3650
 
 The base is the live bot: box 09:00-10:00, both sides, a limit at the breakout close + 0.15R until 12:55, stop at
-the other edge, 70% at 1.7R, the rest at breakeven and then trailed once a day to the previous session's box edge,
-up to 20 days, one position at a time per index, a stop at a loss does not end the day.
+the other edge, 70% at 1.7R, the rest at breakeven (with --trail, trailed once a day to the previous session's box edge,
+the bot's rule until 2026-12), up to 20 days, one position at a time per index, a stop at a loss does not end the day.
 
 The confirmation is the first 5 minute close outside today's box (10:00-12:55) while the earlier position is open.
 If it goes against that position, the variants act at that close: the old position goes out at the close and the
@@ -42,7 +42,7 @@ shortexit = _module("trader_orb_shortexit_fl", os.path.join(HERE, "orb_shortexit
 timestop, optimize, validate, orb = shortexit.timestop, shortexit.optimize, shortexit.validate, shortexit.orb
 
 LIVE = dict(timestop.LIVE, block_after_loss=False)
-EXIT = shortexit.TODAY
+EXIT = dict(shortexit.TODAY, trail=False)          # the bot since 2026-12; --trail turns it back on
 T0955 = shortexit.T0955
 PRE = "dar vuelta siempre"
 MODES = [("la regla de hoy (no hace nada)", "none"), (PRE, "flip"), ("solo cerrar (no entra al otro lado)", "close"),
@@ -182,7 +182,10 @@ def main(argv=None):
     ap.add_argument("--offline", metavar="DIR")
     ap.add_argument("--boot", type=int, default=2000)
     ap.add_argument("--discovery", type=float, default=0.6)
+    ap.add_argument("--trail", action="store_true", help="the rest trails to the previous box edge (the old rule)")
     a = ap.parse_args(argv)
+    global EXIT
+    EXIT = dict(shortexit.TODAY, trail=a.trail)
     t0 = time.time()
     data = optimize.load([s.strip().upper() for s in a.symbols.split(",") if s.strip()], a.days, a.offline)
     if not data:
@@ -195,8 +198,9 @@ def main(argv=None):
     periods = {"desc": [c for c in cal if c < split], "valid": [c for c in cal if c >= split],
                "12m": [c for c in cal if c >= last12], "todo": cal}
     months = sorted({c[:7] for c in cal})
-    print("Dar vuelta la posicion cuando la caja confirma el otro lado: %s, %s a %s, costo %.3f%% por lado." % (
-        ", ".join(sorted(data)), cal[0], cal[-1], a.cost_pct))
+    print("Dar vuelta la posicion cuando la caja confirma el otro lado: %s, %s a %s, costo %.3f%% por lado, %s." % (
+        ", ".join(sorted(data)), cal[0], cal[-1], a.cost_pct,
+        "resto siguiendo la caja anterior" if a.trail else "resto en breakeven"))
     print("Descubrimiento %s a %s | validacion %s a %s | ultimos 12 meses desde %s." % (
         cal[0], split, split, cal[-1], last12))
     rows, runs = [], {}
