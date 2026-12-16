@@ -116,14 +116,73 @@ class Exits(unittest.TestCase):
         self.assertAlmostEqual(actual, cx.se.validate.net_r(ref["R"], ref["risk_pct"], .01))
 
 
+class Corrections(unittest.TestCase):
+    def test_walk_matches_shortexit_without_pass_timing(self):
+        import random
+        rng = random.Random(3)
+        for k in (1, -1):
+            for _ in range(200):
+                bars, px = [], 100.0
+                for day in (D, NEXT, NEXT + dt.timedelta(days=1)):
+                    for hm in ("08:00", "09:30", "09:55", "10:00", "11:00", "15:55"):
+                        o = px
+                        px += rng.gauss(0, 1)
+                        bars.append(dict(t=dt.datetime.combine(day, dt.time.fromisoformat(hm)), o=o, c=px,
+                                         h=max(o, px) + abs(rng.gauss(0, .5)), l=min(o, px) - abs(rng.gauss(0, .5))))
+                pb = {NEXT: (101, 99), NEXT + dt.timedelta(days=1): (103, 98)}
+                ex = dict(cx.se.TODAY)
+                stop = 100 - 2 * k
+                ref = cx.se.walk(bars, 0, k, 100, stop, len(bars) - 1, ex, pb)
+                self.assertEqual(cx.walk(bars, 0, k, 100, stop, len(bars) - 1, ex, pb)[:3], ref)
+
+    def test_pass_timing_trails_on_a_premarket_close(self):
+        # A short after its 70%: before the open the price sits under yesterday's box high (a bot pass trails
+        # there), then it opens above it. Once a day at 09:55 the backtest never trails; the bot is stopped.
+        bars = [bar(D, "10:05", 10), dict(bar(D, "10:10", 8.2, 10, 8.2), o=9.9),
+                bar(NEXT, "08:30", 9.4), bar(NEXT, "09:55", 9.6, 9.7, 9.5), bar(NEXT, "10:00", 9.6, 9.7, 9.5),
+                bar(NEXT, "15:55", 9.0)]
+        pb = {NEXT: (9.5, 9.0)}
+        ex = dict(cx.se.TODAY)
+        once = cx.walk(bars, 0, -1, 10, 11, len(bars) - 1, ex, pb)
+        each = cx.walk(bars, 0, -1, 10, 11, len(bars) - 1, ex, pb, per_pass=True)
+        self.assertAlmostEqual(once[0], .7 * 1.7 + .3 * 1.0)          # runner out at the last close, 9.0
+        self.assertAlmostEqual(each[0], .7 * 1.7 + .3 * .4)           # 09:55 opens past 9.5: out at its open
+        self.assertEqual(once[3][0], 1)
+        # regular-hours bars only: the premarket close comes through `pre`
+        rth = [b for b in bars if b["t"].time() >= dt.time(9, 30)]
+        got = cx.walk(rth, 0, -1, 10, 11, len(rth) - 1, ex, pb, per_pass=True, pre={NEXT: [9.4]})
+        self.assertAlmostEqual(got[0], each[0])
+        self.assertAlmostEqual(cx.walk(rth, 0, -1, 10, 11, len(rth) - 1, ex, pb, per_pass=True, pre={})[0],
+                               once[0])
+
+    def test_portfolio_money_rules(self):
+        cal = [D, NEXT]
+        t = dict(sym="QQQ", dir=1, px=100.0, stop=99.0, risk_pct=1.0, net=1.0,
+                 entry_t=dt.datetime.combine(D, dt.time(10)), exit_t=dt.datetime.combine(NEXT, dt.time(11)),
+                 part=None)
+        closes = {"QQQ": {D: 100.5, NEXT: 101.0}}
+        res = cx.portfolio([t], closes, cal)
+        # 0.25% risk on a 1% stop is 25% of the equity: fits the cap. Marked at +0.5R the first night.
+        self.assertAlmostEqual(res["curve"][0][1], 1 + .0025 * .5)
+        self.assertAlmostEqual(res["curve"][1][1], 1.0025)
+        self.assertEqual((res["taken"], res["cut"]), (1, 0))
+        self.assertAlmostEqual(res["expo"][0], 25 / 1.00125)
+        wide = dict(t, risk_pct=0.5, stop=99.5)
+        self.assertEqual(cx.portfolio([wide], closes, cal)["cut"], 1)
+        st = cx.curve_stats(cal, [1.0, 1.1])
+        self.assertAlmostEqual(st["total"], 10)
+        self.assertEqual(st["dd"], 0)
+
+
 class Protocol(unittest.TestCase):
     def test_monthly_sharpe_and_zero_month(self):
         days = ["2020-01-01", "2020-02-03", "2020-03-02"]
         rows = [dict(net=x, day=d, same_day_stop=False) for x, d in zip([2, -1], days[::2])]
         v = cx.monthly_values(rows, [d[:7] for d in days])
         self.assertEqual(v, [2, 0, -1])
-        n, pct, avg, total, dd, sh = cx.metrics(rows, days, v)
-        self.assertEqual((n, pct, avg, total, dd), (2, 50, .5, 1, 1))
+        n, pct, avg, total, dd, sh, sha, _, pf, dur = cx.metrics(rows, days, v)
+        self.assertEqual((n, pct, avg, total, dd, pf, dur), (2, 50, .5, 1, 1, 2, 0))
+        self.assertAlmostEqual(sha, sh * math.sqrt(12))
         self.assertAlmostEqual(sh, statistics.mean(v) / statistics.stdev(v))
         self.assertAlmostEqual(cx.se.paired_t(v), sh * math.sqrt(3))
         self.assertEqual(cx.bucket("2025-12-12", 11)[:7], "2026-01")
