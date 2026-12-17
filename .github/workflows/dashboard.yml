@@ -40,15 +40,36 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
     steps:
+      # cron-job.org calls the bot every 5 minutes day and night; outside 07:00-18:30 New York on weekdays those
+      # passes change nothing, and ~600 Pages deploys a day left GitHub serving a stale site (12-2026). A push,
+      # the nightly schedule or a manual run always publishes.
+      - name: Solo en horario de mercado (si vino de una pasada)
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import datetime, os, zoneinfo
+          now = datetime.datetime.now(zoneinfo.ZoneInfo("America/New_York"))
+          busy = now.weekday() < 5 and datetime.time(7, 0) <= now.time() <= datetime.time(18, 30)
+          print("skip=%s" % ("true" if os.environ["EVENT"] == "workflow_run" and not busy else "false"))
+          PY
+          cat "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.skip != 'true'
         with:
           python-version: "3.12"
 
       # the swing state first: the box bot's cache, restored after it, wins on any file both hold
       - name: Leer el estado del swing (cache privado, solo lectura)
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -58,6 +79,7 @@ jobs:
           restore-keys: swing-state-
 
       - name: Leer el estado del bot (cache privado, solo lectura)
+        if: steps.gate.outputs.skip != 'true'
         uses: actions/cache/restore@v4
         with:
           path: trader/state
@@ -65,6 +87,7 @@ jobs:
           restore-keys: orb-state-
 
       - name: Datos del panel (solo lectura; la cuenta, cifrada)
+        if: steps.gate.outputs.skip != 'true'
         env:
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
           ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
@@ -72,13 +95,16 @@ jobs:
         run: python3 trader-alerts/dashboard_data.py --out site/data
 
       - uses: actions/configure-pages@v5
+        if: steps.gate.outputs.skip != 'true'
 
       - uses: actions/upload-pages-artifact@v3
+        if: steps.gate.outputs.skip != 'true'
         with:
           path: site
 
   deploy:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     concurrency:
       group: pages-deploy
       cancel-in-progress: false
