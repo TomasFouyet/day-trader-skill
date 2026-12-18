@@ -33,6 +33,7 @@ import json
 import os
 import secrets
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -183,11 +184,30 @@ def _f(x):
 trades_from_orders = orb.trades_from_orders
 
 
+def all_orders(api, pages=40, size=500):
+    """Every order of the account, newest first, a page of `size` at a time (Alpaca's limit is 500): the totals
+    since the first box trade need all of them, not only the latest page."""
+    out, seen, until = [], set(), None
+    for _ in range(pages):
+        q = "/v2/orders?status=all&limit=%d&direction=desc&nested=true" % size
+        if until:
+            q += "&until=" + urllib.parse.quote(until)
+        page = api.call("GET", q) or []
+        new = [o for o in page if o.get("id") not in seen]
+        seen.update(o.get("id") for o in new)
+        out += new
+        stamps = [o.get("submitted_at") or o.get("created_at") for o in page if o.get("submitted_at") or o.get("created_at")]
+        if len(page) < size or not new or not stamps:
+            break
+        until = min(stamps)                               # the next page ends at the oldest one of this page
+    return out
+
+
 def private_doc(acct, now_utc, state=None):
     api = acct.api
     account = api.account() or {}
     positions = api.positions() or []
-    orders = acct.orders("all", None, 500)
+    orders = all_orders(api)
     try:
         hist = api.call("GET", "/v2/account/portfolio/history?period=3M&timeframe=1D") or {}
     except paper.PaperError:

@@ -135,6 +135,7 @@ function renderPrivate(p) {
     kpi("Cerradas", String(closed.length), closed.length ? fmt.pct(wins / closed.length) + " ganadoras" : ""),
     kpi("R cobrado", fmt.r(totalR, 2), (banked.length ? fmt.money(totalPnl) + " en " + banked.length + (banked.length === 1 ? " operación" : " operaciones") : "nada cobrado todavía") +
       (closed.length ? " · " + fmt.r(closed.reduce((s, t) => s + t.realized_R, 0) / closed.length, 3) + " por cerrada" : ""), cls(totalR)));
+  renderBySymbol(p);
   const ob = $("#open-table tbody"); ob.replaceChildren();
   const open = p.trades.filter((t) => t.open);
   $("#open-empty").hidden = open.length > 0;
@@ -196,6 +197,42 @@ function renderPrivate(p) {
   if (!days.length) notes.append(el("li", { class: "muted", text: "Sin avisos." }));
   days.forEach((d) => p.notes[d].forEach((n) => notes.append(el("li", { text: d + " · " + n }))));
   renderTradePicker(p);
+}
+
+// The box strategy since its first trade, per index and in total: R and P&L already banked, what is still
+// open at the last price, and how many trading days it has been running.
+function renderBySymbol(p) {
+  const today = (state.today && state.today.session) || new Date().toISOString().slice(0, 10);
+  const trades = p.trades.filter((t) => t.entry != null);
+  const first = trades.map((t) => t.day).sort()[0];
+  const kp = $("#acct-kpis");
+  if (first) kp.append(kpi("En prueba", (businessDaysBetween(first, today) + 1) + " días",
+    "hábiles, desde el " + first.split("-").reverse().join("-") + " · " + trades.length + " operaciones"));
+  const sum = () => ({ n: 0, open: 0, closed: 0, wins: 0, r: 0, pnl: 0, openR: 0, openPnl: 0 });
+  const by = {}, tot = sum();
+  trades.forEach((t) => {
+    const g = by[t.symbol] || (by[t.symbol] = sum());
+    const risk = t.stop != null ? Math.abs(t.entry - t.stop) * (t.qty || 0) : 0;
+    let oPnl = 0;
+    if (t.open && t.last != null) oPnl = (t.last - t.entry) * t.dir * (t.open_qty != null ? t.open_qty : (t.qty || 0) - (t.closed_qty || 0));
+    [g, tot].forEach((x) => {
+      x.n += 1;
+      if (t.open) x.open += 1; else { x.closed += 1; if ((t.realized_R || 0) > 0) x.wins += 1; }
+      x.r += t.realized_R || 0; x.pnl += t.realized_pnl || 0;
+      x.openPnl += oPnl; x.openR += risk ? oPnl / risk : 0;
+    });
+  });
+  const line = (name, x) => row([name, x.n + (x.open ? " (" + x.open + " abierta" + (x.open > 1 ? "s" : "") + ")" : ""),
+    x.closed ? x.wins + " de " + x.closed + " (" + fmt.pct(x.wins / x.closed) + ")" : "-",
+    [fmt.r(x.r, 2), cls(x.r)], [fmt.money(x.pnl), cls(x.pnl)],
+    x.open ? [fmt.r(x.openR, 2) + " · " + fmt.money(x.openPnl), cls(x.openPnl)] : "-",
+    [fmt.r(x.r + x.openR, 2), cls(x.r + x.openR)], [fmt.money(x.pnl + x.openPnl), cls(x.pnl + x.openPnl)]]);
+  const body = $("#by-sym-table tbody"), foot = $("#by-sym-table tfoot");
+  body.replaceChildren(); foot.replaceChildren();
+  Object.keys(by).sort((a, b) => (by[b].r + by[b].openR) - (by[a].r + by[a].openR)).forEach((s) => body.append(line(s, by[s])));
+  if (trades.length) { const f = line("Estrategia", tot); f.className = "total"; foot.append(f); }
+  else body.append(row(["Todavía no hay operaciones.", "", "", "", "", "", "", ""]));
+  $("#by-sym-since").textContent = first ? "desde el " + first.split("-").reverse().join("-") : "";
 }
 
 /* ---------------------------------------------------------------- one trade, drawn */

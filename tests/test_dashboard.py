@@ -213,6 +213,37 @@ class Swing(unittest.TestCase):
         self.assertIn("swing-state-", read(".github/workflows/dashboard.yml"))
 
 
+class AllOrders(unittest.TestCase):
+    """Every order since the first box trade, not only Alpaca's latest page of 500."""
+
+    def api(self, n, size):
+        orders = [{"id": "o%d" % i, "submitted_at": "2026-12-%02dT14:%02d:00Z" % (1 + i // 60, i % 60)}
+                  for i in range(n)][::-1]                     # newest first, as Alpaca sends them
+        calls = []
+
+        class Api(object):
+            def call(self, method, path):
+                calls.append(path)
+                until = path.split("until=")[1] if "until=" in path else None
+                until = until and until.replace("%3A", ":")
+                rows = [o for o in orders if until is None or o["submitted_at"] <= until]   # until is inclusive
+                return rows[:size]
+        return Api(), calls
+
+    def test_pages_back_to_the_first_order(self):
+        api, calls = self.api(23, 5)
+        got = dash.all_orders(api, size=5)
+        self.assertEqual(len(got), 23)
+        self.assertEqual(len({o["id"] for o in got}), 23)
+        self.assertGreater(len(calls), 4)
+        self.assertTrue(all(c.startswith("/v2/orders?status=all") for c in calls))
+
+    def test_one_short_page_is_one_call(self):
+        api, calls = self.api(3, 500)
+        self.assertEqual(len(dash.all_orders(api)), 3)
+        self.assertEqual(len(calls), 1)
+
+
 class Safety(unittest.TestCase):
     def read(self, rel):
         with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:

@@ -82,6 +82,11 @@
     <div id="trades-body" hidden>
       <div class="row priv-head"><span id="priv-updated" class="muted small" role="status"></span><button id="priv-refresh" class="btn small" type="button">Actualizar</button></div>
       <div class="kpis" id="acct-kpis"></div>
+      <div class="card" id="by-sym">
+        <div class="card-head"><h3>Resultado por índice</h3><span id="by-sym-since" class="muted small"></span></div>
+        <div class="table-wrap"><table id="by-sym-table"><thead><tr><th>Índice</th><th>Operaciones</th><th>Ganadoras</th><th>R cobrado</th><th>P&amp;L cobrado</th><th>Abierto ahora</th><th>R total</th><th>P&amp;L total</th></tr></thead><tbody></tbody><tfoot></tfoot></table></div>
+        <p class="muted small">Cobrado: las partes ya cerradas (también el 70 % de las que siguen abiertas). Abierto ahora: lo que queda abierto, al último precio. Ganadoras: de las cerradas al 100 %. R de cada operación medido contra su riesgo inicial (el borde de la caja).</p>
+      </div>
       <div class="card">
         <div class="card-head"><h3>Operaciones abiertas</h3><button id="relock" class="btn ghost">Bloquear</button></div>
         <div class="table-wrap"><table id="open-table"><thead><tr><th>Índice</th><th>Lado</th><th>Entrada</th><th>Stop ahora</th><th>Ahora</th><th>R ahora</th><th>Posición</th><th>Cobrado</th><th>Días</th><th></th></tr></thead><tbody></tbody></table></div>
