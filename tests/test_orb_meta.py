@@ -179,7 +179,7 @@ class EndToEnd(unittest.TestCase):
         finally:
             om.optimize.load = old
         text = out.getvalue()
-        for must in ("AUC", "Reality Check (10 reglas)", "AL AZAR", "vencimiento", "@@ORBMETA@@"):
+        for must in ("AUC", "Reality Check (10 reglas)", "AL AZAR", "vencimiento", "saltar miercoles", "Saltar al azar el 10%", "@@ORBMETA@@"):
             self.assertIn(must, text)
 
 

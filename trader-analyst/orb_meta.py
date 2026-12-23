@@ -20,6 +20,9 @@ Set before looking at any result:
   days       judged per day (the four indices move together): first 60% to look, last 40% to confirm, and a
              permutation of the largest |t| over all the kinds of days.
 
+Added after the first run (exploratory, seen data): section 5, whole-history replays that skip given kinds of
+days, and how much the bot's own result moves when a few entries are skipped at random.
+
 Aggregates only (counts, R). Research, never orders.
 """
 
@@ -439,6 +442,49 @@ def day_study(examples, flags, ctx, split, perms, rng):
     return rows, p
 
 
+SKIP_DAYS = (("saltar miercoles", ("miercoles",)), ("saltar lunes y miercoles", ("lunes", "miercoles")),
+             ("saltar dias de Fed", ("fed",)), ("saltar Fed y el dia siguiente", ("fed", "post_fed")))
+
+
+def sequence(idx, flags, cal, split, sims):
+    """Exploratory: skip kinds of days in the whole replay, and the bot's sensitivity to a few skipped entries."""
+    days = [d.isoformat() for d in cal]
+    print("\n5. Exploratorio (elegido despues de ver los datos, asi que favorece a estas reglas): la cartera completa"
+          " de %s a %s" % (days[0], days[-1]))
+    out = {}
+
+    def show(name, ts):
+        st = timestop.stats(ts, days)
+        d = sum(t["net"] for t in ts if t["day"] < split)
+        out[name] = {"n": st["n"], "total": st["total"], "dd": st["dd"], "sharpe": st["sharpe"], "desc": d,
+                     "valid": st["total"] - d}
+        print("   %-32s n %4d | R/op %+.3f | total %+7.1f | caida %5.1f | Sharpe %+.2f | desc %+7.1f | valid %+7.1f" % (
+            name, st["n"], st["mean"], st["total"], st["dd"], st["sharpe"], d, st["total"] - d))
+    base = flat([t for x in idx for t in x.replay(lambda t: True, cal[0])])
+    show("el bot de hoy", base)
+    for name, kinds in SKIP_DAYS:
+        show(name, flat([t for x in idx for t in x.replay(
+            lambda t: not any(flags[datetime.date.fromisoformat(t["day"])][k] for k in kinds), cal[0])]))
+    first = {(x.sym, d.isoformat()): s[0] for x in idx for d, _, _, _, s in x.signals}
+    a = [t for t in base if first[(t["sym"], t["day"])] == t["i"]]
+    b = [t for t in base if first[(t["sym"], t["day"])] != t["i"]]
+    for name, ts in (("primera ruptura del dia", a), ("ruptura posterior (indice ocupado antes)", b)):
+        print("   Entradas del bot, %s: n %d, R/op %+.3f, total %+.1f" % (
+            name, len(ts), sum(t["net"] for t in ts) / max(1, len(ts)), sum(t["net"] for t in ts)))
+    real = sum(t["net"] for t in base)
+    for share in (0.05, 0.10, 0.25):
+        rng, tot = random.Random(17), []
+        for _ in range(sims):
+            tot.append(sum(t["net"] for x in idx for t in x.replay(lambda t: rng.random() >= share, cal[0])))
+        tot.sort()
+        out["azar %d" % (100 * share)] = {"p5": losers.quantile(tot, 0.05), "p50": losers.quantile(tot, 0.5),
+                                          "p95": losers.quantile(tot, 0.95)}
+        print("   Saltar al azar el %.0f%% de las entradas (%d veces): total mediano %+.1f, entre %+.1f y %+.1f (90%%);"
+              " el %.0f%% queda sobre el bot" % (100 * share, sims, losers.quantile(tot, 0.5), losers.quantile(tot, 0.05),
+                                               losers.quantile(tot, 0.95), 100.0 * sum(1 for v in tot if v > real) / max(1, len(tot))))
+    return out
+
+
 # ---------------------------------------------------------------- the study
 
 def flat(ts):
@@ -571,9 +617,10 @@ def main(argv=None):
     spy = next((x for x in idx if x.sym == "SPY"), idx[0])
     split = cal[int(len(cal) * 0.6)].isoformat()
     drows, dp = day_study([t for t in examples if t["final"]], flags, spy.ctx, split, a.perms, random.Random(13))
+    explore = sequence(idx, flags, cal, split, a.random)
     print("\n@@ORBMETA@@ " + json.dumps(validate.clean({
         "from": cal[0].isoformat(), "to": cal[-1].isoformat(), "auc": aucs, "rows": rows, "longs": ref, "rc_best": best,
-        "rc_t": tb, "rc_p": p, "random": rnd, "days": drows, "days_p": dp}), separators=(",", ":")))
+        "rc_t": tb, "rc_p": p, "random": rnd, "days": drows, "days_p": dp, "explore": explore}), separators=(",", ":")))
     print("\nInvestigacion, no asesoria. %.0fs." % (time.time() - t0), file=sys.stderr)
     return 0
 
