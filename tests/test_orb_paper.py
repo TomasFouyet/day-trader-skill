@@ -66,6 +66,9 @@ class FakePaper(object):
             elif q["status"] == "closed":
                 out = [o for o in out if o["status"] in ("filled", "canceled", "replaced")]
             return sorted(out, key=lambda o: -o["n"])
+        if method in ("POST", "PATCH") and (body or {}).get("client_order_id") in \
+                [o["client_order_id"] for o in self.orders.values()]:
+            raise paper.PaperError("Alpaca paper answered HTTP 422: client_order_id must be unique")
         if path == "/v2/orders" and method == "POST":
             return self.add(dict(body))
         if method == "PATCH":
@@ -484,6 +487,72 @@ class PreciseEntry(Base):
         oco = [b for b in self.fake.posts() if b.get("order_class") == "oco"][0]
         run = [b for b in self.fake.posts() if b["client_order_id"].endswith("-run")][0]
         self.assertEqual((oco["qty"], run["qty"]), ("7", "3"))
+
+
+class ExitsDeletedByHand(Base):
+    """Alpaca never takes a client_order_id twice, so an exit deleted again and again needs a new name each time."""
+    SIGNAL = {"10:00": (100, 102.5, 100, 102)}
+
+    def live(self):
+        return [o for o in self.fake.orders.values() if o["status"] in ("new", "held") and o["side"] == "sell"]
+
+    def delete_all(self):
+        for o in self.live():
+            o["status"] = "canceled"
+
+    def test_the_breakeven_stop_comes_back_every_time(self):
+        state = {}
+        self.run_at("10:06", self.SIGNAL, state=state)
+        tp = next(o for o in self.live() if o["client_order_id"].endswith("-tp"))
+        tp.update(status="filled", filled_qty=tp["qty"], filled_avg_price=tp["limit_price"])
+        held = float(self.fake.positions["QQQ"]["qty"]) - float(tp["qty"])
+        self.fake.positions["QQQ"]["qty"] = str(held)
+        names = []
+        for t in ("10:20", "10:25", "10:30", "10:35"):
+            self.delete_all()
+            self.assertFalse([e for e in self.run_at(t, self.SIGNAL, state=state) if "rechazo" in e[1]])
+            (o,) = self.live()
+            self.assertEqual((o["type"], o["stop_price"], float(o["qty"]), o["time_in_force"]),
+                             ("stop", "102.05", held, "gtc"))
+            names.append(o["client_order_id"].split("-", 3)[-1])
+        self.assertEqual(names, ["run-be2", "run-be2-2", "run-be2-3", "run-be2-4"])
+        self.assertEqual({orb.exit_name(k) for k in names}, {orb.EXIT_ES["run-be"]})
+
+    def test_both_exits_come_back_before_the_partial(self):
+        state = {}
+        self.run_at("10:06", self.SIGNAL, state=state)
+        first = sorted((o["type"], o["qty"], o.get("limit_price"), o.get("stop_price")) for o in self.live())
+        for t in ("10:20", "10:25"):
+            self.delete_all()
+            self.assertFalse([e for e in self.run_at(t, self.SIGNAL, state=state) if "rechazo" in e[1]])
+            self.assertEqual(sorted((o["type"], o["qty"], o.get("limit_price"), o.get("stop_price"))
+                                    for o in self.live()), first)
+        self.assertEqual({o["client_order_id"].split("-", 3)[-1] for o in self.live()}, {"b3-tp", "run-b3"})
+        self.assertEqual({orb.exit_name(k) for k in ("b3-tp", "run-b3")}, {orb.EXIT_ES["tp"], orb.EXIT_ES["run"]})
+
+    def test_the_rests_stop_alone_comes_back(self):
+        state = {}
+        self.run_at("10:06", self.SIGNAL, state=state)
+        for t in ("10:20", "10:25"):
+            run = next(o for o in self.live() if o["type"] == "stop")
+            run["status"] = "canceled"
+            self.fake.orders[next(o["id"] for o in self.live())]["legs"] = [
+                {"id": "leg", "type": "stop", "status": "held", "stop_price": run["stop_price"]}]
+            self.run_at(t, self.SIGNAL, state=state)
+            back = next(o for o in self.live() if o["type"] == "stop")
+            self.assertEqual((back["qty"], back["stop_price"]), (run["qty"], run["stop_price"]))
+
+    def test_a_stop_moved_up_by_hand_is_kept(self):
+        state = {}
+        self.run_at("10:06", self.SIGNAL, state=state)
+        tp = next(o for o in self.live() if o["client_order_id"].endswith("-tp"))
+        tp.update(status="filled", filled_qty=tp["qty"], filled_avg_price=tp["limit_price"])
+        self.fake.positions["QQQ"]["qty"] = str(float(self.fake.positions["QQQ"]["qty"]) - float(tp["qty"]))
+        run = next(o for o in self.live())
+        run.update(client_order_id="a-random-id-from-alpaca", stop_price="103.50")      # edited on Alpaca's page
+        n = len(self.fake.orders)
+        self.run_at("10:20", self.SIGNAL, state=state)
+        self.assertEqual((len(self.fake.orders), run["status"], run["stop_price"]), (n, "new", "103.50"))
 
 
 class WatcherWithARestingLimit(Base):

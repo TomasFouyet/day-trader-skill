@@ -250,6 +250,7 @@ function exitKind(k) {
   if (/^trim/.test(k)) return "recorte por tamaño";
   if (/^b\d+-tp-leg$/.test(k)) return EXIT_KIND["tp-leg"];   // the exits put back after a trim (bHHMM-...)
   if (/^b\d+-tp$/.test(k)) return EXIT_KIND.tp;
+  if (/^run-be/.test(k)) return EXIT_KIND["run-be"];         // put back again after being deleted by hand
   if (/^run-b\d/.test(k)) return EXIT_KIND.run;
   if (/^run-x/.test(k)) return "stop (acciones sin stop)";
   return k === "close" ? "cierre" : k || "salida";

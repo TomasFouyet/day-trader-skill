@@ -256,6 +256,16 @@ class Account(object):
         return self.api.close_position(sym)
 
 
+def unused(acct, client_id, again=None):
+    """client_id, or a numbered one if an order already used it: Alpaca never takes an id twice, not even a
+    cancelled order's (an exit deleted by hand would stay missing). again: the numbered name, with %d."""
+    n, name = 1, client_id
+    while acct.get(name) is not None:
+        n += 1
+        name = (again or client_id.replace("%", "%%") + "-%d") % n
+    return name
+
+
 def once(state, day, key, events, item):
     """Add an event only the first time this day (passes run every 5 minutes)."""
     said = state.setdefault("said", {}).setdefault(day.isoformat(), [])
@@ -463,8 +473,8 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
                 if not dry_run:
                     body = {"stop_price": "%.2f" % target}
                     # a replaced order needs a new id: keep it recognisable (Alpaca would give it a random one)
-                    body["client_order_id"] = cid(sym, day, tag) if o in runner else \
-                        "protect-%s-%s" % (sym, now_et.strftime("%Y%m%d%H%M"))
+                    body["client_order_id"] = unused(acct, cid(sym, day, tag) if o in runner else
+                                                     "protect-%s-%s" % (sym, now_et.strftime("%Y%m%d%H%M")))
                     acct.replace(o["id"], body)
         if not runner:
             covered = sum(abs(_f(o.get("qty")) or 0) for o in acct.orders("open", sym, 100)
@@ -480,7 +490,7 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
             if not dry_run:
                 acct.submit({"symbol": sym, "qty": str(int(held - covered)), "side": "sell" if direction > 0 else "buy",
                              "type": "stop", "time_in_force": "gtc", "stop_price": "%.2f" % fill,
-                             "client_order_id": cid(sym, day, "run-be2")})
+                             "client_order_id": unused(acct, cid(sym, day, "run-be2"))})
         return
     if open_orders and runner:
         # every share needs a stop: shares that filled after the exits were sized get one at the runner's stop
@@ -496,7 +506,7 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
             if not dry_run and px_:
                 acct.submit({"symbol": sym, "qty": str(missing), "side": "sell" if direction > 0 else "buy",
                              "type": "stop", "time_in_force": "gtc", "stop_price": "%.2f" % px_,
-                             "client_order_id": cid(sym, day, "run-x%s" % now_et.strftime("%H%M"))})
+                             "client_order_id": unused(acct, cid(sym, day, "run-x%s" % now_et.strftime("%H%M")))})
         return
     if open_orders and not runner:
         # the 70% order is there but the rest has no stop (Alpaca refused it, e.g. while the entry was still
@@ -510,7 +520,7 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
             if not dry_run:
                 acct.submit({"symbol": sym, "qty": str(missing), "side": "sell" if direction > 0 else "buy",
                              "type": "stop", "time_in_force": "gtc", "stop_price": "%.2f" % float(leg["stop_price"]),
-                             "client_order_id": cid(sym, day, "run")})
+                             "client_order_id": unused(acct, cid(sym, day, "run"), cid(sym, day, "run-b%d"))})
         return
     if not open_orders:
         # the exits never got placed (or were lost): put them back from the entry and the box
@@ -531,6 +541,9 @@ def manage(acct, sym, pos, now_et, events, dry_run, state, bars):
         else:
             events.append((sym, "faltaban las salidas: stop %.2f, parcial %.2f" % (stop, target)))
         if not dry_run:
+            # deleted by hand: the names of the first exits are taken, so they go back named like a trim's copies
+            oco["client_order_id"] = unused(acct, oco["client_order_id"], cid(sym, day, "b%d-tp"))
+            run_body["client_order_id"] = unused(acct, run_body["client_order_id"], cid(sym, day, "run-b%d"))
             acct.submit(oco)
             if p["runner_qty"] > 0:
                 acct.submit(run_body)
@@ -1068,6 +1081,8 @@ def exit_name(kind):
         return EXIT_ES["tp-leg"]
     if kind[:1] == "b" and kind[1:2].isdigit() and kind.endswith("-tp"):
         return EXIT_ES["tp"]
+    if kind.startswith("run-be"):
+        return EXIT_ES["run-be"]
     if kind.startswith("run-b") and kind[5:6].isdigit():
         return EXIT_ES["run"]
     return EXIT_ES.get(kind, "salida")
