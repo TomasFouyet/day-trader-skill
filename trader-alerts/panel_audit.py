@@ -82,6 +82,14 @@ def box_audit(positions, fresh, pub):
     if missing:
         bad += len(missing)
         lines.append("  !! cerradas que el panel publicado todavia no muestra: %s" % ", ".join(missing))
+    shown = {t["id"]: t for t in (pub or {}).get("trades", [])}
+    for t in fresh["trades"]:                             # the stop in force, in R from the entry (no prices)
+        if t.get("open") and t["id"] in shown:
+            a, b = _stops_r(t), _stops_r(shown[t["id"]])
+            ok = a == b
+            bad += 0 if ok else 1
+            lines.append("  %s %s: stop en vigor %s | publicado %s | ultima orden de stop %s NY" % (
+                "OK " if ok else "!! ", t["symbol"], a or "ninguno", b or "ninguno", _last_stop(t)))
     was = {t["id"]: t.get("realized_R") for t in (pub or {}).get("trades", []) if not t.get("open")} if pub else {}
     for t in fresh["trades"]:                             # the same closed trade must be worth the same
         r, q = t.get("realized_R"), was.get(t["id"])
@@ -91,6 +99,17 @@ def box_audit(positions, fresh, pub):
             lines.append("  !! %s: R distinto, %s ahora y %s publicado" % (t["id"], r, q))
     lines.append("  operaciones cerradas: %d en Alpaca, %s publicadas" % (len(f_closed), len(p_closed) if pub else "-"))
     return lines, bad
+
+
+def _stops_r(t):
+    risk = abs((t.get("entry") or 0) - (t.get("stop") or 0))
+    return ", ".join("%+.2fR" % (((x["price"] - t["entry"]) * t["dir"] / risk) + 0.0) for x in t.get("stops_now") or []) if risk else ""
+
+
+def _last_stop(t):
+    at = max([x.get("at") or "" for x in t.get("stops_now") or []] or [""])
+    u = orb._utc_of(at) if at else None
+    return scan.to_eastern(u).strftime("%m-%d %H:%M:%S") if u else "?"
 
 
 def _kind(cid_):
@@ -191,6 +210,17 @@ def swing_audit(positions, orders, state, fresh, pub):
         lines.append("  %s %s: Alpaca %s | estado del bot %s | datos nuevos %s | publicado %s" % (
             "OK " if okf and okp else "!! ", s, truth, st.get(s, "cerrada/ninguna"), f.get(s, "cerrada"),
             "-" if p is None else p.get(s, "cerrada")))
+        t = next((x for x in fresh["trades"] if str(x.get("symbol") or "").upper() == s and x.get("status") == "open"), None)
+        if s in real and t and _f(t.get("risk_per_share")) and _f(t.get("entry_fill")):
+            d, risk = (1 if t.get("side") == "buy" else -1), _f(t["risk_per_share"])
+            r = lambda x: "%+.2fR" % ((x - _f(t["entry_fill"])) * d / risk)
+            rows = [x for o in orders if str(o.get("symbol") or "").upper() == s for x in [o] + list(o.get("legs") or [])]
+            live = {x.get("id"): x for x in rows if x.get("type") in orb.STOPS and x.get("status") in OPEN and _f(x.get("stop_price"))}
+            seen = _f(t.get("stop_now") or t.get("stop"))
+            same = bool(live) and seen is not None and any(abs(_f(x["stop_price"]) - seen) < 0.011 for x in live.values())
+            bad += 0 if same else 1
+            lines.append("      %s stop en Alpaca %s | en el panel %s" % ("OK " if same else "!! ", ", ".join(
+                r(_f(x["stop_price"])) for x in live.values()) or "ninguno", r(seen) if seen is not None else "ninguno"))
         if s in real and s not in st:
             lines.append("      (el bot del swing aun no lo sincroniza: lo hace antes de abrir y despues del cierre)")
     return lines, bad

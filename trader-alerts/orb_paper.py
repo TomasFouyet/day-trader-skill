@@ -1125,7 +1125,7 @@ def trades_from_orders(orders):
         tps = sorted([o for o in os_ if (o.get("client_order_id") or "").endswith("-tp")],
                      key=lambda o: o.get("submitted_at") or o.get("created_at") or "")
         tp = tps[-1] if tps else None                     # after a trim, the newest copy
-        live_stops = [{"price": _f(o.get("stop_price")), "qty": _f(o.get("qty")),
+        live_stops = [{"price": _f(o.get("stop_price")), "qty": _f(o.get("qty")), "at": _placed(o) or None,
                        "kind": (o.get("client_order_id") or "").split("-", 3)[-1]}
                       for o in os_ if o.get("type") in STOPS and o.get("status") in ("new", "accepted", "held", "pending_new")
                       and _f(o.get("stop_price"))]
