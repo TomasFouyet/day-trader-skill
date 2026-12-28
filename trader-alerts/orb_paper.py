@@ -1003,8 +1003,87 @@ def _f(x):
         return None
 
 
+STOPS = ("stop", "stop_limit", "trailing_stop")
+
+
+def _placed(o):
+    return o.get("submitted_at") or o.get("created_at") or ""
+
+
+def adopt_hand_orders(by, orders):
+    """Add to the box trades (by: {trade key: its orders}) the orders made by hand on Alpaca's page, which carry
+    a random name: the copy of an order that was edited there (followed through "replaces"), and an exit placed
+    there (a stop, a limit, Liquidate) while the trade was open. Never more shares than the trade had left."""
+    rows, ours = {}, {}                                   # order id -> order / (trade key, kind)
+    for o in orders:
+        c = o.get("client_order_id") or ""
+        key = "-".join(c.split("-")[:3]) if c.startswith("orb-") and c.count("-") >= 3 else None
+        for x, leg in [(o, "")] + [(l, "-leg") for l in o.get("legs") or []]:
+            if x.get("id"):
+                rows[x["id"]] = (dict(x, symbol=x.get("symbol") or o.get("symbol")), None if leg == "" else o)
+                if key in by:
+                    ours[x["id"]] = (key, c.split("-", 3)[3] + leg)
+    entries = {}
+    for key, os_ in by.items():
+        e = next((o for o in os_ if (o.get("client_order_id") or "").endswith("-in") and _got(o) > 0), None)
+        if e is not None:
+            entries[key] = e
+
+    def origin(oid):
+        """What the first order of an edited chain was: (trade key, kind), or its name when it is not ours."""
+        seen = set()
+        while oid in rows and oid not in seen:
+            if oid in ours:
+                return ours[oid]
+            seen.add(oid)
+            before = rows[oid][0].get("replaces")
+            if not before:
+                parent = rows[oid][1]
+                return (parent or rows[oid][0]).get("client_order_id") or ""
+            oid = before
+        return ""
+
+    hand = []
+    for oid, (o, parent) in rows.items():
+        if oid in ours or o.get("status") == "replaced":
+            continue
+        src = origin(oid)
+        if isinstance(src, tuple):
+            key, kind = src
+            kind = "b0-tp" if kind.endswith("-tp") or kind == "tp" else "run-mano" if o.get("type") in STOPS else "man-alpaca"
+        elif src.startswith(("swing-", "orb-")):
+            continue
+        else:
+            # the box trade of that index that was open when it was placed: the last one entered before it
+            when = _placed(o) or _placed(parent or {})
+            keys = [k for k, e in entries.items() if k.split("-")[1] == o.get("symbol")
+                    and when and (e.get("filled_at") or _placed(e) or "9") <= when]
+            if not keys:
+                continue
+            key = max(keys, key=lambda k: entries[k].get("filled_at") or _placed(entries[k]))
+            kind = "run-mano" if o.get("type") in STOPS else "man-alpaca"
+        if key in entries and o.get("side") and o.get("side") != entries[key].get("side"):
+            hand.append((o.get("filled_at") or "9", key, dict(o, client_order_id="%s-%s" % (key, kind))))
+    left = {}
+    for key, e in entries.items():
+        left[key] = _got(e) - sum(_got(o) for o in by[key] if o is not e and o.get("side") != e.get("side")
+                                  and o.get("status") != "replaced")
+    for _, key, o in sorted(hand, key=lambda h: h[0]):
+        got = min(_got(o), max(0.0, left[key]))
+        if _got(o) > 0:
+            if got <= 0:
+                continue                                  # shares that were not this trade's
+            left[key] -= got
+            o["filled_qty"] = got
+        by[key].append(o)
+    for key, os_ in by.items():                           # a stop still listed for a trade that ended is not its own
+        if left.get(key, 1) <= 1e-9:
+            by[key] = [o for o in os_ if _got(o) > 0 or not (o.get("client_order_id") or "").endswith(("-run-mano", "-man-alpaca"))]
+
+
 def trades_from_orders(orders):
-    """The box strategy's trades, rebuilt from the paper orders (client ids orb-SYMBOL-YYYYMMDD-part)."""
+    """The box strategy's trades, rebuilt from the paper orders (client ids orb-SYMBOL-YYYYMMDD-part), with
+    the orders edited or placed by hand on Alpaca's page."""
     by = {}
     for o in orders:
         c = o.get("client_order_id") or ""
@@ -1017,6 +1096,7 @@ def trades_from_orders(orders):
         by.setdefault(key, []).append(o)
         for leg in o.get("legs") or []:
             by[key].append(dict(leg, client_order_id=c + "-leg"))
+    adopt_hand_orders(by, orders)
     trades = []
     for key, os_ in sorted(by.items()):
         _, sym, day = key.split("-")
@@ -1047,7 +1127,7 @@ def trades_from_orders(orders):
         tp = tps[-1] if tps else None                     # after a trim, the newest copy
         live_stops = [{"price": _f(o.get("stop_price")), "qty": _f(o.get("qty")),
                        "kind": (o.get("client_order_id") or "").split("-", 3)[-1]}
-                      for o in os_ if o.get("type") == "stop" and o.get("status") in ("new", "accepted", "held", "pending_new")
+                      for o in os_ if o.get("type") in STOPS and o.get("status") in ("new", "accepted", "held", "pending_new")
                       and _f(o.get("stop_price"))]
         trades.append({
             "id": key, "symbol": sym, "day": "%s-%s-%s" % (day[:4], day[4:6], day[6:]), "side": "largo" if side > 0 else "corto",

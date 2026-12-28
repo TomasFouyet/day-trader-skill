@@ -82,6 +82,13 @@ def box_audit(positions, fresh, pub):
     if missing:
         bad += len(missing)
         lines.append("  !! cerradas que el panel publicado todavia no muestra: %s" % ", ".join(missing))
+    was = {t["id"]: t.get("realized_R") for t in (pub or {}).get("trades", []) if not t.get("open")} if pub else {}
+    for t in fresh["trades"]:                             # the same closed trade must be worth the same
+        r, q = t.get("realized_R"), was.get(t["id"])
+        if not t.get("open") and t["id"] in was and (r is None) != (q is None) or (
+                r is not None and q is not None and not t.get("open") and abs(r - q) > 0.005):
+            bad += 1
+            lines.append("  !! %s: R distinto, %s ahora y %s publicado" % (t["id"], r, q))
     lines.append("  operaciones cerradas: %d en Alpaca, %s publicadas" % (len(f_closed), len(p_closed) if pub else "-"))
     return lines, bad
 
@@ -124,6 +131,8 @@ def box_shares(positions, trades, orders, now_utc, days=10):
                 100.0 * (t.get("closed_qty") or 0) / q if q else 0, 100.0 * (q - (t.get("closed_qty") or 0)) / q if q else 0,
                 ", ".join("%s %.0f%%" % (x.get("kind"), 100.0 * (x.get("qty") or 0) / q if q else 0)
                           for x in t.get("exits") or []) or "ninguna"))
+            lines.append("        stops en vigor segun el panel: %s" % (", ".join("%s %.0f%%" % (
+                x.get("kind"), 100.0 * (x.get("qty") or 0) / q if q else 0) for x in t.get("stops_now") or []) or "!! ninguno"))
             for o in orders:
                 c = o.get("client_order_id") or ""
                 if not c.startswith(t["id"] + "-") or c.endswith("-in"):

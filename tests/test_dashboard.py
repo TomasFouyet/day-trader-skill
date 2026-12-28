@@ -158,6 +158,70 @@ class Trades(unittest.TestCase):
         self.assertEqual(sorted((x["price"], x["qty"]) for x in t["stops_now"]), [(670.0, 9.0), (670.0, 21.0)])
 
 
+class HandOrders(unittest.TestCase):
+    """Orders edited or placed on Alpaca's page have a random client id: the panel still counts them."""
+    K = "orb-QQQ-20261217-"
+
+    def o(self, id_, name, side="sell", type_="stop", status="new", qty="9", at="2026-12-18T15:00:00Z", **k):
+        got = {"filled_qty": qty, "filled_at": at} if status == "filled" else {"filled_qty": "0"}
+        return dict(dict({"id": id_, "symbol": "QQQ", "client_order_id": name, "side": side, "type": type_,
+                          "status": status, "qty": qty, "submitted_at": at}, **got), **k)
+
+    def base(self, be="replaced"):
+        return [self.o("e", self.K + "in", "buy", "limit", "filled", "30", "2026-12-17T15:10:00Z", filled_avg_price="100"),
+                self.o("r", self.K + "run", status="replaced", stop_price="98", at="2026-12-17T15:11:00Z"),
+                self.o("t", self.K + "tp", "sell", "limit", "filled", "21", "2026-12-17T16:00:00Z",
+                       filled_avg_price="103.4", limit_price="103.4"),
+                self.o("b", self.K + "run-be", status=be, stop_price="100", replaces="r")]
+
+    def one(self, orders):
+        t, = dash.trades_from_orders(list(reversed(orders)))
+        return t
+
+    def test_an_edited_stop_shows_at_its_new_level(self):
+        t = self.one(self.base() + [self.o("h1", "x1", status="replaced", stop_price="101", replaces="b"),
+                                    self.o("h2", "x2", stop_price="102", replaces="h1")])
+        self.assertEqual([(x["price"], x["qty"], x["kind"]) for x in t["stops_now"]], [(102.0, 9.0, "run-mano")])
+        self.assertEqual((t["open"], t["stop"]), (True, 98.0))             # 1R is still the first stop
+
+    def test_an_edited_stop_that_fills_closes_the_trade(self):
+        t = self.one(self.base() + [self.o("h", "x", status="filled", stop_price="102", filled_avg_price="102", replaces="b")])
+        self.assertFalse(t["open"])
+        self.assertAlmostEqual(t["realized_R"], (21 * 3.4 + 9 * 2) / (30 * 2.0), places=3)
+        self.assertEqual(dash.orb.exit_name(t["exits"][-1]["kind"]), "\U0001F6D1 stop movido a mano")
+
+    def test_liquidate_and_a_new_hand_stop(self):
+        t = self.one(self.base("canceled") + [self.o("n", "x", stop_price="101.5")])
+        self.assertEqual([x["price"] for x in t["stops_now"]], [101.5])
+        t = self.one(self.base("canceled") + [self.o("n", "x", status="canceled", stop_price="101.5"),
+                                              self.o("l", "y", type_="market", status="filled", filled_avg_price="104")])
+        self.assertEqual((t["open"], t["exits"][-1]["kind"], t["closed_at"]), (False, "man-alpaca", "2026-12-18T15:00:00Z"))
+
+    def test_an_edited_70_percent_is_still_the_70_percent(self):
+        os_ = self.base("new")
+        os_[2] = self.o("t", self.K + "tp", "sell", "limit", "replaced", "21", "2026-12-17T15:11:00Z", limit_price="103.4")
+        t = self.one(os_ + [self.o("h", "x", type_="limit", status="filled", qty="21", limit_price="103",
+                                   filled_avg_price="103", replaces="t")])
+        self.assertEqual((t["partial_done"], t["open"], t["tp_price"], t["closed_qty"]), (True, True, 103.0, 21.0))
+
+    def test_what_is_not_the_trades_stays_out(self):
+        full = self.base("new")
+        full[3] = self.o("b", self.K + "run-be", status="filled", stop_price="100", filled_avg_price="100")
+        want = self.one(full)
+        others = [self.o("s", "swing-QQQ-1", status="filled", filled_avg_price="90"),
+                  self.o("s2", "x", status="filled", filled_avg_price="90", replaces="s"),
+                  self.o("z", "y", type_="market", status="filled", filled_avg_price="90"),            # nothing left
+                  self.o("w", "w", stop_price="95"),
+                  self.o("i", "v", symbol="IWM", type_="market", status="filled", filled_avg_price="90"),
+                  self.o("p", "u", type_="market", status="filled", filled_avg_price="90", at="2026-12-01T15:00:00Z"),
+                  self.o("a", "t", "buy", "market", "filled", filled_avg_price="90")]
+        self.assertEqual(self.one(full + others), want)
+
+    def test_more_shares_than_the_trade_had(self):
+        t = self.one(self.base("canceled") + [self.o("l", "y", type_="market", status="filled", qty="50", filled_avg_price="104")])
+        self.assertEqual((t["closed_qty"], t["open"], t["exits"][-1]["qty"]), (30.0, False, 9.0))
+
+
 class Swing(unittest.TestCase):
     def test_swing_doc(self):
         class Api(object):
