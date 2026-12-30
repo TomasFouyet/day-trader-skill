@@ -250,6 +250,7 @@ def main(argv=None):
     lb, bb = box_audit(positions, fresh_box, pub_box)
     print("\nCaja de las 09:00:")
     print("\n".join(lb))
+    print("  " + orb.recent_closed_text(acct, now_utc).replace("\n", "\n  "))
     lq, bq = box_shares(positions, fresh_box["trades"], orders, now_utc)
     print("\nCaja, acciones por indice (Alpaca contra lo que el panel da por abierto, en % de la entrada):")
     print("\n".join(lq))

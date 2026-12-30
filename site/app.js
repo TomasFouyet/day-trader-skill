@@ -90,6 +90,7 @@ function ageText(iso) {
 function privateFreshness() {
   if (!state.priv) return;
   $("#priv-updated").textContent = ageText(state.priv.updated) + (live.on && live.last ? " · precios y R en vivo" : " · se revisa cada minuto") +
+    (behindAlpaca() ? " · ⚠ Alpaca ya cambió después de esta lectura" : "") +
     (state.privErr ? " · NO SE PUDO ACTUALIZAR (" + state.privErr + "): toca Actualizar" : "") + staleNote(state.priv.updated);
 }
 // the account is read every 5 minutes while the bot runs: much older than that, the publication is stuck
@@ -112,6 +113,30 @@ function positionText(t) {
   if (kinds.some((k) => /^man/.test(k))) parts.push("cierre parcial a mano");
   if (!parts.length) parts.push("parte cerrada");
   return parts.join(" · ") + " · queda " + left + " %";
+}
+// Connected to Alpaca, the prices are live but the trades come from the last published reading. A trade whose
+// position is no longer there (closed, or the index is now on the other side) must not get a live R as if open.
+function goneInAlpaca(t) {
+  return !!(live.on && live.acct && live.positions && t.open &&
+    !live.positions.some((p) => p.symbol === t.symbol && (+p.qty > 0 ? 1 : -1) === t.dir));
+}
+// ... and a box position the reading does not have yet
+function newInAlpaca(p) {
+  if (!(live.on && live.acct && live.positions)) return [];
+  return live.positions.filter((x) => SYMS.includes(x.symbol) &&
+    !p.trades.some((t) => t.open && t.symbol === x.symbol && t.dir === (+x.qty > 0 ? 1 : -1)));
+}
+function behindAlpaca() {
+  return !!state.priv && (state.priv.trades.some(goneInAlpaca) || newInAlpaca(state.priv).length > 0);
+}
+// the stops working right now in Alpaca for a trade (connected), or null to use the published ones
+function liveStops(t) {
+  if (!live.on || !live.acct || !live.orders || goneInAlpaca(t)) return null;
+  const out = [];
+  live.orders.forEach((o) => [o].concat(o.legs || []).forEach((x) => {
+    if ((x.symbol || o.symbol) === t.symbol && x.type === "stop" && x.side === (t.dir > 0 ? "sell" : "buy") && +x.stop_price) out.push(+x.stop_price);
+  }));
+  return out.length ? out : null;
 }
 function renderPrivate(p) {
   $("#trades-body").hidden = false;
@@ -138,10 +163,16 @@ function renderPrivate(p) {
   renderBySymbol(p);
   const ob = $("#open-table tbody"); ob.replaceChildren();
   const open = p.trades.filter((t) => t.open);
-  $("#open-empty").hidden = open.length > 0;
+  const fresh = newInAlpaca(p);
+  $("#open-empty").hidden = open.length + fresh.length > 0;
   const today = (state.today && state.today.session) || new Date().toISOString().slice(0, 10);
   open.forEach((t) => {
     const days = businessDaysBetween(t.day, today);
+    if (goneInAlpaca(t)) {
+      ob.append(row([t.symbol, t.side, fmt.px(t.entry), "-", "-", "-", "ya cerrada en Alpaca · falta leer el resultado",
+        (t.exits || []).length ? [fmt.r(t.realized_R, 2), cls(t.realized_R)] : "-", String(days), ""]));
+      return;
+    }
     if (live.on && live.last[t.symbol] != null) {          // connected: the price and R of this second
       t.last = live.last[t.symbol];
       if (t.stop && t.entry !== t.stop) t.unrealized_R = (t.last - t.entry) * t.dir / Math.abs(t.entry - t.stop);
@@ -155,7 +186,7 @@ function renderPrivate(p) {
     see.addEventListener("click", () => { showTrade(t.id); $("#trade-view").scrollIntoView({ behavior: "smooth", block: "start" }); });
     const got = (t.exits || []).length ? [fmt.r(t.realized_R, 2), cls(t.realized_R)] : "-";
     // the stop in force now (after the 70% it is the entry, or the previous box), the first one if none is listed
-    const stops = (t.stops_now || []).map((x) => x.price).filter((x) => x != null);
+    const stops = liveStops(t) || (t.stops_now || []).map((x) => x.price).filter((x) => x != null);
     const stopNow = stops.length ? stops.reduce((a, b) => ((b - a) * t.dir > 0 ? b : a)) : t.stop;
     const stopTxt = Math.abs(stopNow - t.stop) < 0.005 ? fmt.px(stopNow)
       : fmt.px(stopNow) + (Math.abs(stopNow - t.entry) < 0.005 ? " (entrada)" : " (movido)");
@@ -163,6 +194,8 @@ function renderPrivate(p) {
       [fmt.r(t.unrealized_R), cls(t.unrealized_R)], positionText(t), got, String(days),
       el("span", { class: "acts" }, see, btn)]));
   });
+  fresh.forEach((x) => ob.append(row([x.symbol, +x.qty > 0 ? "largo" : "corto", fmt.px(+x.avg_entry_price), "-",
+    fmt.px(live.last[x.symbol] != null ? live.last[x.symbol] : +x.current_price), "-", "nueva en Alpaca · falta leer sus datos", "-", "-", ""])));
   // every exit that filled, open trades included
   const exits = [];
   p.trades.forEach((t) => (t.exits || []).forEach((x) => {
@@ -259,7 +292,8 @@ const tv = { chart: null, series: null, lines: [], pick: null, shown: null, hist
 const hhmm = (w) => new Date(w * 1000).toISOString().slice(11, 16);
 const dayHm = (w) => new Date(w * 1000).toISOString().slice(5, 16).replace("T", " ");
 function loadHistory() {
-  if (!tv.loading) tv.loading = getJSON("data/history.json").then((d) => (tv.history = d)).catch(() => null);
+  if (!tv.loading) tv.loading = getJSON("data/history.json").then((d) => (tv.history = d))
+    .catch(() => { tv.loading = null; return null; });          // the next render tries again
   return tv.loading;
 }
 function renderTradePicker(p) {
@@ -309,7 +343,11 @@ function showTrade(id) {
   if (sel.value !== id) sel.value = id;
   const t = state.priv && state.priv.trades.find((x) => x.id === id);
   if (!t) return;
-  if (!tv.history) { $("#tv-msg").textContent = "Cargando las velas..."; loadHistory().then(() => tv.pick === id && showTrade(id)); return; }
+  if (!tv.history) { $("#tv-msg").textContent = "Cargando las velas..."; loadHistory().then((d) => {
+    if (tv.pick !== id) return;
+    // only with the candles in hand: calling itself after a failed download never ended and froze the page
+    if (d) showTrade(id); else $("#tv-msg").textContent = "No se pudieron cargar las velas; se vuelve a intentar en un minuto.";
+  }); return; }
   const m = tradeModel(t), c = chartColors();
   const side = el("span", { class: "chip " + (t.dir > 0 ? "long" : "short"), text: t.side });
   const status = el("span", { class: "chip", text: t.open ? (t.partial_done ? "abierta · 70 % cobrado" : "abierta") : "cerrada" });
@@ -759,6 +797,11 @@ async function pollAccount() {
     $("#acct-live").hidden = false;
     $("#acct-live-time").textContent = "actualizada " + new Date(nyWall(new Date()) * 1000).toISOString().slice(11, 19) + " NY";
     renderPositions();
+    if (state.priv) {
+      renderPrivate(state.priv);
+      // behind the account: read the publication again now (at most twice a minute), not at the next turn
+      if (state.pass && behindAlpaca() && Date.now() - (live.reread || 0) > 30000) { live.reread = Date.now(); unlock(state.pass, true); }
+    }
   } catch (e) {
     $("#live-msg").textContent = "No se pudo leer la cuenta paper desde el navegador (" + e.message + "). Las velas en vivo siguen; la cuenta se ve en Mis operaciones.";
   }
