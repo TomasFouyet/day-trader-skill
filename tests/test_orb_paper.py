@@ -953,6 +953,21 @@ class Invert(Base):
         self.assertIn("se deja", out[0][1])
         self.assertFalse(self.fake.posts())
 
+    def test_half_size_on_todays_first_breakout_even_if_the_last_bar_is_back_inside(self):
+        b = bars(DAY, dict(BOX, **{"10:10": (98.8, 98.9, 98.4, 98.5), "10:15": (98.8, 99.3, 98.7, 99.2)}), until="10:15")
+        now = utc(DAY, "10:21")
+        self.assertIn("se deja", orb.invert(self.acct, "QQQ", now, b, {}, {}, sleep=lambda s: None)[0][1])
+        self.assertFalse(self.fake.posts())
+        self.fake.fill = 99.2
+        full = orb.plan(-1, 99.2, orb.box_of(b, DAY), self.fake.equity)
+        out = orb.invert(self.acct, "QQQ", now, b, {}, {}, sleep=lambda s: None, share=0.5, first=True)
+        self.assertIn("entrada a mano corto", out[-1][1])
+        close, entry, oco, run = self.fake.posts()
+        self.assertEqual((close["qty"], close["side"], entry["side"]), ("10", "sell", "sell"))
+        self.assertEqual(int(entry["qty"]), full["qty"] // 2)
+        self.assertEqual(int(oco["qty"]) + int(run["qty"]), full["qty"] // 2)
+        self.assertEqual((oco["side"], run["stop_price"], oco["stop_loss"]["stop_price"]), ("buy", "101.00", "101.00"))
+
     def test_same_side_leaves_it(self):
         up = {t: (101.5, 102.5, 101.5, 102) for t in ("10:10", "10:15", "10:20")}
         out = orb.invert(self.acct, "QQQ", utc(DAY, "10:26"), bars(DAY, dict(BOX, **up), until="10:20"), {}, {},

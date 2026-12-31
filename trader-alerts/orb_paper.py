@@ -1544,11 +1544,23 @@ def close_trades(acct, now_utc, which, prices=None, dry_run=False, sleep=time.sl
     return out
 
 
-def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
+def hand_side(bars, day, box, now_et, first):
+    """The side a hand entry takes: the last completed bar's, when it closed outside the box; if it closed back
+    inside, 0, or with first=True today's first breakout (the bot's own signal). -> (last close, side)."""
+    done = [b for b in bars if b["t"].date() == day and b["t"] + datetime.timedelta(minutes=5) <= now_et]
+    last = done[-1]["c"] if done else None
+    k = 0 if last is None else 1 if last > box[0] else -1 if last < box[1] else 0
+    if last is not None and not k and first:
+        sig = first_signal(bars, day, box, now_et)
+        k = sig[1] if sig else 0
+    return last, k
+
+
+def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep, share=1.0, first=False):
     """A hand entry at the market in the direction of today's box breakout (the last completed bar closed
     outside the box), with the same exits as the bot: stop at the other box edge, 70% at 1.7R from the fill,
     the rest with the stop. Uses today's entry id, so the bot then manages it and never enters twice.
-    -> (symbol, text)."""
+    share: the part of the normal size (0.5 = half the risk). -> (symbol, text)."""
     now_et = scan.to_eastern(now_utc)
     day = now_et.date()
     if sym in acct.positions():
@@ -1558,15 +1570,15 @@ def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
     box = box_of(bars, day)
     if box is None:
         return sym, "la caja de hoy no esta completa: no se entra"
-    done = [b for b in bars if b["t"].date() == day and b["t"] + datetime.timedelta(minutes=5) <= now_et]
-    if not done:
+    close, direction = hand_side(bars, day, box, now_et, first)
+    if close is None:
         return sym, "sin velas de hoy: no se entra"
-    last = done[-1]
-    direction = 1 if last["c"] > box[0] else -1 if last["c"] < box[1] else 0
     if not direction:
         return sym, "la ultima vela cerro dentro de la caja: no hay ruptura, no se entra"
-    p = plan(direction, last["c"], box, acct.equity(), used=in_use(acct))
-    if p is None:
+    p = plan(direction, close, box, acct.equity(), used=in_use(acct))
+    if p is not None and share < 1:
+        p["qty"] = int(p["qty"] * share)
+    if p is None or p["qty"] < 2:
         return sym, "tamano menor a 2 acciones: no se entra"
     side = "buy" if direction > 0 else "sell"
     if dry_run:
@@ -1581,7 +1593,7 @@ def enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
     got = int(_got(o))
     if got < 1:
         return sym, "orden a mercado enviada pero sin llenar todavia: el bot pone las salidas cuando se llene"
-    fill = float(o.get("filled_avg_price") or last["c"])
+    fill = float(o.get("filled_avg_price") or close)
     part = max(1, min(got - 1, int(round(got * STRATEGY["partial_frac"])))) if got > 1 else 1
     q = {"dir": direction, "partial_qty": part, "runner_qty": got - part, "stop": p["stop"]}
     oco, run_body, target = exit_bodies(sym, day, q, fill)    # no bar close: the 1.7R is measured from the fill
@@ -1647,7 +1659,7 @@ def add_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=time.sleep):
         got, "largo" if direction > 0 else "corto", fill, p["stop"])
 
 
-def invert(acct, sym, now_utc, bars, state, prices=None, dry_run=False, sleep=time.sleep):
+def invert(acct, sym, now_utc, bars, state, prices=None, dry_run=False, sleep=time.sleep, share=1.0, first=False):
     """Turn an open box trade around when today's box confirms the other side: only if the last completed bar
     closed outside today's box AGAINST the open position, the position is closed at the market (its stops
     cancelled first) and, once flat, enter_now opens the new side with the bot's exits. -> [(symbol, text)]."""
@@ -1656,16 +1668,14 @@ def invert(acct, sym, now_utc, bars, state, prices=None, dry_run=False, sleep=ti
     if box is None:
         return [(sym, "la caja de hoy no esta completa: no se invierte")]
     now_et = scan.to_eastern(now_utc)
-    done = [b for b in bars if b["t"].date() == day and b["t"] + datetime.timedelta(minutes=5) <= now_et]
-    if not done:
+    close, k = hand_side(bars, day, box, now_et, first)
+    if close is None:
         return [(sym, "sin velas de hoy: no se invierte")]
-    last = done[-1]
-    k = 1 if last["c"] > box[0] else -1 if last["c"] < box[1] else 0
     if not k:
         return [(sym, "la ultima vela cerro dentro de la caja: no hay confirmacion, se deja como esta")]
     pos = acct.positions().get(sym)
     if pos is None:
-        return [enter_now(acct, sym, now_utc, bars, state, dry_run=dry_run, sleep=sleep)]
+        return [enter_now(acct, sym, now_utc, bars, state, dry_run=dry_run, sleep=sleep, share=share, first=first)]
     held = 1 if str(pos.get("side") or "long") == "long" else -1
     if held == k:
         return [(sym, "la caja confirma el mismo lado de la posicion abierta: se deja como esta")]
@@ -1679,7 +1689,7 @@ def invert(acct, sym, now_utc, bars, state, prices=None, dry_run=False, sleep=ti
         sleep(1.0)
     else:
         return out + [(sym, "el cierre no se lleno todavia: no se abre el otro lado (revisalo)")]
-    return out + [enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=sleep)]
+    return out + [enter_now(acct, sym, now_utc, bars, state, dry_run=False, sleep=sleep, share=share, first=first)]
 
 
 def parse_plan(text):
@@ -1858,16 +1868,22 @@ def main(argv=None):
                     print("%s: %s" % (sym_, re.sub(r"\d", "#", txt)))
                 a.which = ""
                 time.sleep(2)
-            if a.cmd == "close" and a.which.startswith("invertir:"):
+            if a.cmd == "close" and a.which.startswith(("invertir:", "invertir-hoy:")):
                 state = paper.read_json(STATE, {}) or {}
                 bars = fetch_bars(now_utc)
-                for sym in [x.strip().upper() for x in a.which.split(":", 1)[1].split(",") if x.strip()]:
+                first = a.which.startswith("invertir-hoy:")      # today's first breakout counts, not only the last bar
+                for item in [x.strip().upper() for x in a.which.split(":", 1)[1].split(",") if x.strip()]:
+                    sym, _, part = item.partition("@")           # QQQ@0.5: half the normal size
+                    share = float(part) if part else 1.0
+                    if not 0 < share <= 1:
+                        done.append((sym, "tamano no valido: no se hace nada"))
+                        continue
                     if sym not in symbols():
                         done.append((sym, "no es un indice de la caja"))
                         continue
                     try:
                         done += invert(acct, sym, now_utc, bars.get(sym) or [], state, prices,
-                                       dry_run=a.dry_run or not paper.paper_on())
+                                       dry_run=a.dry_run or not paper.paper_on(), share=share, first=first)
                     except paper.PaperError as e:
                         done.append((sym, "Alpaca rechazo la orden: %s" % e))
                 print(log_line(done))
